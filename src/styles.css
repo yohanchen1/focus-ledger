@@ -1337,6 +1337,33 @@ details.rail-daily > .daily-list { margin-top: 8px; }
 .month-cell-total { color: var(--text-faint); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 .month-cell-dots { display: flex; align-content: start; gap: 3px; flex-wrap: wrap; }
 .month-cell-dots i { width: 14px; height: 3px; border-radius: 2px; }
+/* Month cells carry the same event names as the time grid: one adaptive row of
+   dot + name per block, clipped to the cell, with a overflow count line. */
+.month-cell-events {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: hidden;
+}
+.month-event {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--text-dim);
+}
+.month-event i { width: 12px; height: 3px; border-radius: 2px; flex: 0 0 auto; }
+.month-event em {
+  font-style: normal;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.month-event-more { font-size: 9.5px; color: var(--text-faint); }
 
 .year-grid {
   display: grid;

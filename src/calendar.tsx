@@ -36,6 +36,9 @@ export function Calendar({ snapshot, onRefresh, onNotice, onPreview }: CalendarP
   const [railCollapsed, setRailCollapsed] = useState(false)
   const [view, setView] = useState<CalendarView>('day')
   const [cursor, setCursor] = useState(() => localDay(new Date()))
+  // How many event name rows fit inside one month cell at the current window size.
+  const monthCellsRef = useRef<HTMLDivElement>(null)
+  const [monthCapacity, setMonthCapacity] = useState(3)
   const [appearance, setAppearance] = useState<Appearance>(() => ({
     snapMinutes: preferences.snapMinutes,
     blurPixels: preferences.blurPixels,
@@ -96,6 +99,25 @@ export function Calendar({ snapshot, onRefresh, onNotice, onPreview }: CalendarP
     const color = project ? projectColor(project) : block.sourceColor || projectColor(undefined)
     return { title, color, unnamed: block.isImported === true && !block.sourceName }
   }, [projects])
+
+  // Month cells share one row height, so one measurement per resize is enough. The
+  // fixed header (date + total rows, gaps, padding) costs ≈50px; each name row is
+  // 14px line + 2px gap.
+  useEffect(() => {
+    if (view !== 'month') return
+    const grid = monthCellsRef.current
+    if (!grid) return
+    const measure = () => {
+      const cell = grid.querySelector<HTMLElement>('.month-cell')
+      if (!cell) return
+      const capacity = Math.max(0, Math.min(4, Math.floor((cell.clientHeight - 50) / 16)))
+      setMonthCapacity((current) => current === capacity ? current : capacity)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(grid)
+    return () => observer.disconnect()
+  }, [view])
 
   function closeEditor() {
     setEditor(null)
@@ -367,8 +389,13 @@ export function Calendar({ snapshot, onRefresh, onNotice, onPreview }: CalendarP
             {view === 'month' && (
               <div className="month-grid">
                 <div className="month-weekdays">{weekdayShort.map((label) => <span key={label}>{label}</span>)}</div>
-                <div className="month-cells">
-                  {monthCells.map((cell) => (
+                <div className="month-cells" ref={monthCellsRef}>
+                  {monthCells.map((cell) => {
+                    // Leave one slot for the overflow line when it will be needed, so
+                    // nothing is ever half-clipped by the cell boundary.
+                    const overflow = cell.blocks.length > monthCapacity
+                    const shown = overflow ? Math.max(0, monthCapacity - 1) : Math.min(cell.blocks.length, monthCapacity)
+                    return (
                     <button
                       key={dayKey(cell.date)}
                       type="button"
@@ -379,14 +406,25 @@ export function Calendar({ snapshot, onRefresh, onNotice, onPreview }: CalendarP
                     >
                       <span className="month-cell-date">{cell.date.getDate()}</span>
                       {cell.minutes > 0 && <span className="month-cell-total">{durationLabel(cell.minutes)}</span>}
-                      <span className="month-cell-dots">
-                        {cell.blocks.slice(0, 4).map((block) => {
-                          const { color } = describe(block)
-                          return <i key={block.id} style={{ backgroundColor: color }} />
+                      {/* The same describe() the time grid uses, so month cells carry the
+                          gogh timer names too; the row is height-adaptive and clips. */}
+                      <span className="month-cell-events">
+                        {cell.blocks.slice(0, shown).map((block) => {
+                          const { title, color } = describe(block)
+                          return (
+                            <span key={block.id} className="month-event" title={title}>
+                              <i style={{ backgroundColor: color }} />
+                              <em>{title}</em>
+                            </span>
+                          )
                         })}
+                        {overflow && (
+                          <span className="month-event-more">{t('还有 {n} 项', { n: cell.blocks.length - shown })}</span>
+                        )}
                       </span>
                     </button>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
             )}
