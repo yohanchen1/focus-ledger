@@ -12,6 +12,21 @@ A local-first focus calendar & tray companion for **gogh (Focus with Your Avatar
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/day.png" alt="Day view" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/week.png" width="49%" />
+  <img src="docs/screenshots/month.png" width="49%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="100%" />
+</p>
+
+> Screenshots use the built-in demo data (`?demo=1`), an ordinary student day with generic project types — no real user data.
+
 ---
 
 ## ✨ Features
@@ -47,7 +62,7 @@ Requires Node.js ≥ 22, pnpm, the Rust MSVC toolchain, and the WebView2 runtime
 
 - [x] Automatic sync and local classification
 - [x] Dual engines (BGE + LLM) with endpoint probing
-- [ ] Screenshots and demo GIFs (coming as the UI matures)
+- [x] Screenshots from the demo fixture
 - [ ] More languages / themes
 
 ## ⚠️ Disclaimer

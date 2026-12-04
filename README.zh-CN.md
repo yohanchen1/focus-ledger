@@ -12,6 +12,21 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/screenshots/day.png" alt="日视图" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/week.png" width="49%" />
+  <img src="docs/screenshots/month.png" width="49%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="100%" />
+</p>
+
+> 截图使用内置演示数据（`?demo=1`）：一个普通学生的一天，项目类型均为通用示例，不含任何真实用户内容。
+
 ---
 
 ## ✨ 功能
@@ -49,7 +64,7 @@ pnpm tauri build --bundles nsis
 
 - [x] 自动同步与本地分类
 - [x] 双引擎（BGE + LLM）与接口探测
-- [ ] 界面截图与演示动图（项目完善后补充）
+- [x] 演示数据截图
 - [ ] 更多语言 / 主题
 
 ## ⚠️ 免责声明
