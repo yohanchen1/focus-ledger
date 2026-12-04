@@ -300,8 +300,7 @@ fn style_quick_window(card: &WebviewWindow) {
 #[cfg(not(windows))]
 fn style_quick_window(_card: &WebviewWindow) {}
 
-fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let calendar = MenuItem::with_id(app, "calendar", "Open Focus Ledger", true, None::<&str>)?;
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {    let calendar = MenuItem::with_id(app, "calendar", "Open Focus Ledger", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick", "Log a focus session", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&calendar, &quick, &quit])?;
