@@ -15,7 +15,7 @@ export interface ImportReport {
 export const native = isTauri()
 const updatedEvent = 'ledger-updated'
 const cardEvent = 'card-opened'
-const storageKey = 'focus-ledger-preview-v2'
+const storageKey = 'focus-ledger-preview-v3'
 const browserView = () => new URL(location.href).searchParams.get('view') === 'quick' ? 'quick' : 'main'
 
 export const windowLabel = native ? getCurrentWindow().label : browserView()
@@ -59,6 +59,10 @@ function fixture(): BrowserSnapshot {
       { id: 1, startMs: at(9, 0), endMs: at(10, 40), projectId: 1, note: '', isImported: true, sourceName: '线代复习' },
       { id: 2, startMs: at(10, 40), endMs: at(11, 25), projectId: 1, note: '习题与复盘', isImported: true, sourceName: '线代复习' },
       { id: 3, startMs: at(13, 10), endMs: at(14, 20), projectId: 4, note: '', isImported: true, sourceName: null },
+      // Very short sessions: one isolated sliver and two label-colliding neighbours.
+      { id: 4, startMs: at(11, 30), endMs: at(11, 35), projectId: 2, note: '', isImported: true, sourceName: '跑实验' },
+      { id: 5, startMs: at(16, 0), endMs: at(16, 1), projectId: 3, note: '', isImported: true, sourceName: '码字' },
+      { id: 6, startMs: at(16, 1), endMs: at(16, 3), projectId: 3, note: '', isImported: true, sourceName: '大纲' },
     ],
     pending: [
       { id: 1, startMs: at(14, 45), endMs: at(15, 30) },

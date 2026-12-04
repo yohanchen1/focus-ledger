@@ -72,7 +72,22 @@ function eventPalette(hex: string) {
  * every block shares the same column count, so widths stay consistent instead of
  * mixing a 2-column block with 3-column neighbours (which drew them on top of
  * each other).
+ *
+ * Short blocks carry a name label that is taller than the block itself, so two short
+ * sessions placed back to back would draw their labels over each other. Each block
+ * therefore occupies at least the label's vertical footprint when clustering and
+ * column-packing: a label-colliding neighbour joins the cluster as a side-by-side
+ * column instead of stacking underneath.
  */
+const LABEL_FOOTPRINT_MS = 15 * 60_000
+
+function occupiedEnd(event: GridEvent) {
+  const duration = event.block.endMs - event.block.startMs
+  return duration < LABEL_FOOTPRINT_MS
+    ? event.block.endMs + (LABEL_FOOTPRINT_MS - duration)
+    : event.block.endMs
+}
+
 function layoutOverlaps(events: GridEvent[]) {
   const sorted = events.slice().sort((a, b) => a.block.startMs - b.block.startMs || a.block.id - b.block.id)
   const placed = new Map<number, { column: number; total: number }>()
@@ -84,7 +99,7 @@ function layoutOverlaps(events: GridEvent[]) {
     const columns: GridEvent[][] = []
     const columnOf = new Map<number, number>()
     for (const event of cluster) {
-      let column = columns.findIndex((group) => group[group.length - 1].block.endMs <= event.block.startMs)
+      let column = columns.findIndex((group) => occupiedEnd(group[group.length - 1]) <= event.block.startMs)
       if (column < 0) {
         columns.push([event])
         column = columns.length - 1
@@ -102,10 +117,8 @@ function layoutOverlaps(events: GridEvent[]) {
   for (const event of sorted) {
     if (event.block.startMs >= clusterEnd) {
       flush()
-      clusterEnd = event.block.endMs
-    } else {
-      clusterEnd = Math.max(clusterEnd, event.block.endMs)
     }
+    clusterEnd = Math.max(clusterEnd, occupiedEnd(event))
     cluster.push(event)
   }
   flush()
@@ -339,8 +352,9 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
             const dayIndex = Math.max(0, dayStarts.indexOf(localDay(new Date(startMs)).getTime()))
             const top = (startMs - dayStarts[dayIndex]) / 60_000 * PX_PER_MINUTE
             // Keep the block proportional. A tall minimum made several one-minute
-            // sessions in the same half hour overlap each other, so the floor is small
-            // and very short blocks drop their text instead.
+            // sessions in the same half hour overlap each other, so the floor is small;
+            // the name still shows on a label that overflows the sliver, and the
+            // cluster layout keeps neighbouring short labels apart.
             const rawHeight = (endMs - startMs) / 60_000 * PX_PER_MINUTE
             const height = Math.max(7, rawHeight)
             const sliver = height < 16

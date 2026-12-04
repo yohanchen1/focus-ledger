@@ -1231,20 +1231,35 @@ details.rail-daily > .daily-list { margin-top: 8px; }
 .grid-event[data-compact] .grid-event-time { flex: 0 0 auto; }
 .grid-event[data-compact] strong { flex: 1 1 auto; }
 .grid-event[data-compact] .grid-event-note { display: none; }
-/* A one-minute session is a few pixels tall: keep it as a coloured sliver with a
-   tooltip rather than forcing a tall block that overlaps its neighbours. */
+/* A one-minute session is a few pixels tall: the bar carries the project colour at
+   full strength and the name renders on a small label that overflows the block, so
+   short sessions stay readable without forcing a tall block onto the timeline. */
 .grid-event[data-sliver] {
-  padding: 0 4px;
+  padding: 0 2px;
   border-left-width: 3px;
   border-radius: 3px;
-  /* A few minutes have no room for text, so the bar itself carries the project
-     colour at full strength — visible without pretending to be a tall block. */
+  overflow: visible;
+  z-index: 2;
   background: var(--event-accent) !important;
   border-color: var(--event-accent) !important;
 }
 .grid-event[data-sliver] .grid-event-time,
-.grid-event[data-sliver] strong,
 .grid-event[data-sliver] .grid-event-note { display: none; }
+.grid-event[data-sliver] strong {
+  position: absolute;
+  left: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 13px;
+  line-height: 13px;
+  padding: 0 5px;
+  font-size: 10px;
+  font-weight: 500;
+  color: rgb(255 255 255 / 92%);
+  background: var(--event-accent);
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+}
 .grid-event[data-sliver] .grid-resizer { height: 3px; }
 .grid-event[data-dragging] { cursor: grabbing; z-index: 5; box-shadow: 0 10px 24px rgb(0 0 0 / 55%); }
 .grid-event-time, .grid-event strong, .grid-event-note {
