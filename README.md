@@ -22,10 +22,10 @@ A local-first focus calendar & tray companion for **gogh (Focus with Your Avatar
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" width="100%" />
+  <img src="docs/screenshots/models.png" width="100%" />
 </p>
 
-> Screenshots use the built-in demo data (`?demo=1`), an ordinary student day with generic project types — no real user data.
+> Screenshots use the built-in demo data (`?demo=1`) — an ordinary student month with generic project types, no real user data. Demo wallpaper: [wallhaven 6l7d6q](https://wallhaven.cc/w/6l7d6q), artwork © its author, bundled for the demo only.
 
 ---
 

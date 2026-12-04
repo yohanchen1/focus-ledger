@@ -15,7 +15,7 @@ export interface ImportReport {
 export const native = isTauri()
 const updatedEvent = 'ledger-updated'
 const cardEvent = 'card-opened'
-const storageKey = 'focus-ledger-preview-v4'
+const storageKey = 'focus-ledger-preview-v6'
 const browserView = () => new URL(location.href).searchParams.get('view') === 'quick' ? 'quick' : 'main'
 
 export const windowLabel = native ? getCurrentWindow().label : browserView()
@@ -46,30 +46,62 @@ function emptySnapshot(): BrowserSnapshot {
 /**
  * Explicit demo fixture, only reachable with ?demo=1 — never mixed into normal views.
  *
- * The schedule is an ordinary student's day, filled from morning to night with a
- * handful of project types, so screenshots show a realistic calendar instead of a
- * sparse one. Every name and note is generic demo content.
+ * The schedule is an ordinary student's month, generated day by day from two templates
+ * (weekday / weekend, with occasional skipped sessions as rest gaps), so the week and
+ * month views are as full as the day view. Every name and note is generic demo content.
  */
 function fixture(): BrowserSnapshot {
   const today = localDay(new Date())
-  const at = (hour: number, minute = 0) => new Date(today).setHours(hour, minute, 0, 0)
+  const at = (day: Date, hour: number, minute = 0) => new Date(day).setHours(hour, minute, 0, 0)
   // [from, to, project, gogh timer name, note]
-  const day: Array<[number, number, number, number, number, string, string]> = [
-    [7, 30, 7, 55, 3, '背单词', '晨读'],
-    [8, 0, 8, 45, 1, '高等数学', '极限与连续'],
-    [8, 55, 9, 40, 1, '线性代数', '特征值习题'],
-    [10, 0, 10, 45, 2, '英语', '阅读理解两篇'],
-    [10, 55, 11, 40, 2, '英语', '听力训练'],
-    [13, 30, 14, 15, 3, '论文', '读方法章节'],
-    [14, 25, 15, 10, 3, '论文', '整理笔记'],
-    [15, 20, 15, 50, 3, '代码', '跑通实验脚本'],
-    [16, 0, 16, 45, 4, '运动', '操场跑步'],
-    [17, 0, 17, 40, 1, '高等数学', '错题订正'],
-    [19, 0, 19, 45, 5, '编程', '数据结构练习'],
-    [19, 55, 20, 40, 5, '编程', '复盘与提交'],
+  type Session = [number, number, number, number, number, string, string]
+  const weekday: Session[] = [
+    [7, 40, 8, 20, 2, '背单词', '晨读'],
+    [9, 0, 10, 40, 1, '高等数学', '新课与例题'],
+    [10, 50, 12, 0, 1, '线性代数', '习题巩固'],
+    [14, 0, 15, 30, 3, '论文', '读方法章节'],
+    [15, 40, 17, 0, 3, '代码', '跑实验与整理'],
+    [19, 0, 20, 30, 5, '编程', '算法练习'],
     [21, 0, 21, 45, 6, '阅读', '专业书一章'],
-    [22, 0, 22, 30, 6, '写作', '读书笔记'],
   ]
+  const saturday: Session[] = [
+    [9, 30, 11, 30, 1, '高等数学', '一周错题复盘'],
+    [15, 0, 16, 30, 4, '运动', '操场跑步'],
+    [20, 0, 21, 30, 6, '写作', '整理读书笔记'],
+  ]
+  const sunday: Session[] = [
+    [10, 0, 11, 0, 6, '阅读', '随意翻阅'],
+    [16, 0, 17, 0, 7, '复盘', '计划下周'],
+  ]
+  const blocks: BrowserSnapshot['blocks'] = []
+  // Cover the whole current month plus a week on each side, so the day, week and month
+  // views are all filled wherever the cursor sits.
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1)
+  const monthEnd = new Date(today.getFullYear(), today.getMonth() + 1, 1)
+  const start = new Date(monthStart)
+  start.setDate(start.getDate() - 7)
+  const end = new Date(monthEnd)
+  end.setDate(end.getDate() + 6)
+  let id = 1
+  for (let day = new Date(start); day < end; day.setDate(day.getDate() + 1)) {
+    const current = new Date(day)
+    const weekend = current.getDay() === 0 || current.getDay() === 6
+    const template = current.getDay() === 0 ? sunday : current.getDay() === 6 ? saturday : weekday
+    template.forEach(([fromH, fromM, toH, toM, projectId, sourceName, note], index) => {
+      // Skip a couple of sessions on rotating days so the month has breathing room.
+      const rest = (current.getDate() + index) % 9 === 0
+      if (rest) return
+      blocks.push({
+        id: id++,
+        startMs: at(current, fromH, fromM),
+        endMs: at(current, toH, toM),
+        projectId,
+        note,
+        isImported: true,
+        sourceName,
+      })
+    })
+  }
   return {
     ...emptySnapshot(),
     projects: [
@@ -81,27 +113,24 @@ function fixture(): BrowserSnapshot {
       { id: 6, name: '阅读写作', emoji: '📖', shortcut: '6', color: '#E67C73', bgeKeywords: '阅读,读书,写作,笔记', llmPrompt: '阅读与写作归入本项目。' },
       { id: 7, name: '其他', emoji: '◌', shortcut: '', color: '#7C8794', bgeKeywords: '', llmPrompt: '' },
     ],
-    blocks: day.map(([fromHour, fromMinute, toHour, toMinute, projectId, sourceName, note], index) => ({
-      id: index + 1,
-      startMs: at(fromHour, fromMinute),
-      endMs: at(toHour, toMinute),
-      projectId,
-      note,
-      isImported: true,
-      sourceName,
-    })),
+    blocks,
     pending: [],
     // 其他 is the fallback the native app creates, so the demo must protect it too.
     fallbackProjectId: 7,
-    preferences: { snapMinutes: 5, blurPixels: 12, glassOpacity: 72, wallpaperPath: null, bakedWallpaperPath: null, semanticModelEnabled: false, llmEnabled: false, llmBaseUrl: '', llmApiKey: '', llmModel: '', accentColor: '#E8B15C', eventTint: 22, blockRadius: 6, goghPresets: '' },
+    preferences: { snapMinutes: 5, blurPixels: 12, glassOpacity: 72, wallpaperPath: '/demo/wallpaper.jpg', bakedWallpaperPath: null, semanticModelEnabled: true, llmEnabled: true, llmBaseUrl: '', llmApiKey: '', llmModel: '', accentColor: '#E8B15C', eventTint: 22, blockRadius: 6, goghPresets: '' },
     capture: { state: 'preview', detail: '演示数据（?demo=1）：非真实记录' },
     model: { state: 'ready' },
-    goghPresets: ['高等数学', '线性代数', '英语', '论文', '编程', '运动', '阅读', '写作'],
+    goghPresets: ['高等数学', '线性代数', '背单词', '论文', '代码', '编程', '运动', '阅读'],
   }
 }
 
 let browserMemory: BrowserSnapshot | undefined
 let memoryOnly = false
+
+/** The demo fixture, for read-only screenshot/preview rendering in any window. */
+export function demoSnapshot(): BrowserSnapshot {
+  return browserMemory ??= fixture()
+}
 
 function browserSnapshot(): BrowserSnapshot {
   if (new URLSearchParams(location.search).has('demo')) {
@@ -351,7 +380,12 @@ export const bridge = {
   clearWallpaper: async () => native
     ? invoke<void>('clear_wallpaper')
     : browserEdit((snapshot) => { snapshot.preferences.wallpaperPath = null }),
-  wallpaperSource: (path: string) => native ? convertFileSrc(path) : path,
+  wallpaperSource: (path: string) => {
+    // App-bundled demo assets ("/demo/…") resolve inside the frontend origin in both
+    // the browser preview and the packaged app, so they never go through asset://.
+    if (path.startsWith('/')) return path
+    return native ? convertFileSrc(path) : path
+  },
   copySummary: async (text: string) => native ? invoke<void>('copy_summary', { text }) : navigator.clipboard.writeText(text),
   showCalendar: async () => native ? invoke<void>('show_calendar') : openBrowserView('main'),
   showCard: async () => native ? invoke<void>('show_card') : openBrowserView('quick'),

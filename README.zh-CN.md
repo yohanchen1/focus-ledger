@@ -22,10 +22,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/settings.png" width="100%" />
+  <img src="docs/screenshots/models.png" width="100%" />
 </p>
 
-> 截图使用内置演示数据（`?demo=1`）：一个普通学生的一天，项目类型均为通用示例，不含任何真实用户内容。
+> 截图使用内置演示数据（`?demo=1`）：一个普通学生的整月日程，项目类型均为通用示例，不含任何真实用户内容。演示壁纸：[wallhaven 6l7d6q](https://wallhaven.cc/w/6l7d6q)，版权归原作者所有，仅作演示用途。
 
 ---
 

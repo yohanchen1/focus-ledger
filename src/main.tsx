@@ -1,6 +1,6 @@
 import { Component, StrictMode, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { bridge, native, subscribeLedger, windowLabel } from './bridge'
+import { bridge, demoSnapshot, native, subscribeLedger, windowLabel } from './bridge'
 import { Calendar } from './calendar'
 import { errorMessage, type Appearance, type Snapshot } from './ledger'
 import { QuickCard } from './quick'
@@ -9,6 +9,10 @@ import './styles.css'
 import { t } from './i18n'
 
 const quick = windowLabel === 'quick'
+// `?demo=1` renders the generic student-day fixture instead of the real ledger, in the
+// browser preview and (via FOCUS_LEDGER_DEMO) in the native window — used only for
+// screenshots, never mixed with real data.
+const demo = new URLSearchParams(location.search).has('demo')
 
 // A render crash must never leave a blank window: surface it on screen instead.
 function CrashNotice({ message }: { message: string }) {
@@ -46,6 +50,11 @@ function App() {
   const resetPrompt = useRef(false)
 
   const refresh = useCallback(async () => {
+    if (demo) {
+      setSnapshot(demoSnapshot())
+      setLoadError('')
+      return
+    }
     const request = ++refreshRequest.current
     try {
       const next = await bridge.getSnapshot()
