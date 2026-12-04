@@ -127,7 +127,18 @@ function layoutOverlaps(events: GridEvent[]) {
 
 export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onMove, describe }: TimeGridProps) {
   const scroller = useRef<HTMLDivElement>(null)
-  const [dragging, setDragging] = useState<{
+  const [creating, setCreating] = useState<{ dayIndex: number; originMs: number; currentMs: number } | null>(null)
+  const [visibleHours, setVisibleHours] = useState({ from: 6, to: 22 })
+  /**
+   * Live drag state, kept in a ref as well as React state.
+   *
+   * The pointer handlers must see the newest position, and a `useEffect` that depends on
+   * the drag state re-registers `pointermove`/`pointerup` on every frame — each re-run
+   * closes over a stale `dragging`, so the block lagged behind the cursor and the commit
+   * on release used a stale interval. The ref is the source of truth; the state only
+   * exists so the block re-renders at its new position.
+   */
+  const drag = useRef<{
     block: Block
     mode: 'move' | 'start' | 'end'
     originY: number
@@ -136,8 +147,7 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     endMs: number
     moved: boolean
   } | null>(null)
-  const [creating, setCreating] = useState<{ dayIndex: number; originMs: number; currentMs: number } | null>(null)
-  const [visibleHours, setVisibleHours] = useState({ from: 6, to: 22 })
+  const [dragView, setDragView] = useState<{ block: Block; startMs: number; endMs: number } | null>(null)
 
   const dayStarts = useMemo(() => days.map((day) => localDay(day).getTime()), [days])
 
@@ -228,76 +238,94 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     return dayStarts[dayIndex] + Math.max(0, Math.min(DAY_MINUTES, snapped)) * 60_000
   }, [dayStarts, snapMinutes])
 
-  useEffect(() => {
-    if (!dragging) return
+  /** Registers the create-by-drag listeners once, so the selection tracks the cursor. */
+  const beginCreate = useCallback((dayIndex: number, originMs: number, clientY: number) => {
+    setCreating({ dayIndex, originMs, currentMs: originMs })
     const move = (event: PointerEvent) => {
       const element = scroller.current
       if (!element) return
-      const rect = element.getBoundingClientRect()
-      const deltaMinutes = Math.round(((event.clientY - dragging.originY) / PX_PER_MINUTE) / snapMinutes) * snapMinutes
-      const deltaDays = Math.round((event.clientX - dragging.originX) / (rect.width / days.length))
-      const dayShift = deltaDays * 86_400_000
-      let startMs = dragging.startMs
-      let endMs = dragging.endMs
-      if (dragging.mode === 'move') {
-        startMs += deltaMinutes * 60_000 + dayShift
-        endMs += deltaMinutes * 60_000 + dayShift
-      } else if (dragging.mode === 'end') {
-        endMs = Math.max(startMs + snapMinutes * 60_000, endMs + deltaMinutes * 60_000)
-      } else {
-        startMs = Math.min(endMs - snapMinutes * 60_000, startMs + deltaMinutes * 60_000)
-      }
-      setDragging((current) => (current ? { ...current, startMs, endMs, moved: true } : null))
+      const column = element.querySelectorAll<HTMLElement>('.grid-column')[dayIndex]
+      const rect = (column ?? element).getBoundingClientRect()
+      const currentMs = minuteAt(event.clientY, dayIndex, rect)
+      setCreating((current) => (current ? { ...current, currentMs } : null))
     }
-    const up = () => {
-      const final = dragging
-      setDragging(null)
-      if (final.moved && (final.startMs !== final.block.startMs || final.endMs !== final.block.endMs)) {
+    const finish = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      setCreating((final) => {
+        if (final) {
+          const startMs = Math.min(final.originMs, final.currentMs)
+          const endMs = Math.max(final.originMs, final.currentMs)
+          const target = scroller.current
+          if (target) onCreate(startMs, Math.max(endMs, startMs + snapMinutes * 60_000), target)
+        }
+        return null
+      })
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }, [minuteAt, onCreate, snapMinutes])
+
+  /** Applies a pointer position to the live drag, snapping to the grid. */
+  const applyDrag = useCallback((clientX: number, clientY: number) => {
+    const current = drag.current
+    const element = scroller.current
+    if (!current || !element) return
+    const rect = element.getBoundingClientRect()
+    const deltaMinutes = Math.round(((clientY - current.originY) / PX_PER_MINUTE) / snapMinutes) * snapMinutes
+    // Day columns are the scroller's width minus the time axis; measure the real column
+    // pitch from the rendered columns so a drag lands in the column under the cursor.
+    const column = element.querySelector<HTMLElement>('.grid-column')
+    const pitch = column?.getBoundingClientRect().width || rect.width / days.length
+    const deltaDays = Math.round((clientX - current.originX) / pitch)
+    const dayShift = deltaDays * 86_400_000
+    let startMs = current.startMs
+    let endMs = current.endMs
+    if (current.mode === 'move') {
+      startMs += deltaMinutes * 60_000 + dayShift
+      endMs += deltaMinutes * 60_000 + dayShift
+    } else if (current.mode === 'end') {
+      endMs = Math.max(startMs + snapMinutes * 60_000, endMs + deltaMinutes * 60_000)
+    } else {
+      startMs = Math.min(endMs - snapMinutes * 60_000, startMs + deltaMinutes * 60_000)
+    }
+    current.startMs = startMs
+    current.endMs = endMs
+    current.moved = true
+    setDragView({ block: current.block, startMs, endMs })
+  }, [days.length, snapMinutes])
+
+  /** Registers the drag listeners once per drag, reading the ref for live values. */
+  const beginDrag = useCallback((block: Block, mode: 'move' | 'start' | 'end', clientX: number, clientY: number) => {
+    drag.current = {
+      block, mode, originY: clientY, originX: clientX,
+      startMs: block.startMs, endMs: block.endMs, moved: false,
+    }
+    setDragView({ block, startMs: block.startMs, endMs: block.endMs })
+    const move = (event: PointerEvent) => applyDrag(event.clientX, event.clientY)
+    const finish = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      const final = drag.current
+      drag.current = null
+      setDragView(null)
+      if (final?.moved && (final.startMs !== final.block.startMs || final.endMs !== final.block.endMs)) {
         onMove(final.block, final.startMs, final.endMs)
       }
     }
     window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up, { once: true })
-    return () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-  }, [dragging, days.length, onMove, snapMinutes])
-
-  useEffect(() => {
-    if (!creating) return
-    const move = (event: PointerEvent) => {
-      const element = scroller.current
-      if (!element) return
-      const rect = element.getBoundingClientRect()
-      setCreating((current) => (current ? { ...current, currentMs: minuteAt(event.clientY, current.dayIndex, rect) } : null))
-    }
-    const up = () => {
-      const final = creating
-      setCreating(null)
-      if (!final) return
-      const startMs = Math.min(final.originMs, final.currentMs)
-      const endMs = Math.max(final.originMs, final.currentMs)
-      const minimum = snapMinutes * 60_000
-      const target = scroller.current
-      if (target) onCreate(startMs, Math.max(endMs, startMs + minimum), target)
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up, { once: true })
-    return () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-    }
-  }, [creating, minuteAt, onCreate, snapMinutes])
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+  }, [applyDrag, onMove])
 
   function startDrag(event: ReactPointerEvent, block: Block, mode: 'move' | 'start' | 'end') {
     event.stopPropagation()
     event.preventDefault()
     ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
-    setDragging({
-      block, mode, originY: event.clientY, originX: event.clientX,
-      startMs: block.startMs, endMs: block.endMs, moved: false,
-    })
+    beginDrag(block, mode, event.clientX, event.clientY)
   }
 
   const hours: number[] = []
@@ -323,9 +351,10 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
               data-date={dayKey(day)}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
+                if (drag.current) return
                 const rect = event.currentTarget.getBoundingClientRect()
                 const origin = minuteAt(event.clientY, dayIndex, rect)
-                setCreating({ dayIndex, originMs: origin, currentMs: origin })
+                beginCreate(dayIndex, origin, event.clientY)
               }}
             >
               {hours.map((hour) => (
@@ -346,9 +375,9 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
             const entry = layout.get(event.block.id)
             const column = entry?.column ?? 0
             const total = entry?.total ?? 1
-            const active = dragging?.block.id === event.block.id
-            const startMs = active ? dragging.startMs : event.block.startMs
-            const endMs = active ? dragging.endMs : event.block.endMs
+            const active = dragView?.block.id === event.block.id
+            const startMs = active ? dragView.startMs : event.block.startMs
+            const endMs = active ? dragView.endMs : event.block.endMs
             const dayIndex = Math.max(0, dayStarts.indexOf(localDay(new Date(startMs)).getTime()))
             const top = (startMs - dayStarts[dayIndex]) / 60_000 * PX_PER_MINUTE
             // Keep the block proportional. A tall minimum made several one-minute
@@ -389,7 +418,8 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                 onPointerDown={(pointerEvent) => startDrag(pointerEvent, event.block, 'move')}
                 onClick={(clickEvent) => {
                   clickEvent.stopPropagation()
-                  if (dragging?.moved) return
+                  // A drag that actually moved must not also open the editor.
+                  if (drag.current?.moved) return
                   onOpenBlock(event.block, clickEvent.currentTarget as HTMLElement)
                 }}
                 onKeyDown={(keyEvent) => {

@@ -15,7 +15,7 @@ export interface ImportReport {
 export const native = isTauri()
 const updatedEvent = 'ledger-updated'
 const cardEvent = 'card-opened'
-const storageKey = 'focus-ledger-preview-v3'
+const storageKey = 'focus-ledger-preview-v4'
 const browserView = () => new URL(location.href).searchParams.get('view') === 'quick' ? 'quick' : 'main'
 
 export const windowLabel = native ? getCurrentWindow().label : browserView()
@@ -43,36 +43,60 @@ function emptySnapshot(): BrowserSnapshot {
   }
 }
 
-/** Explicit demo fixture, only reachable with ?demo=1 — never mixed into normal views. */
+/**
+ * Explicit demo fixture, only reachable with ?demo=1 — never mixed into normal views.
+ *
+ * The schedule is an ordinary student's day, filled from morning to night with a
+ * handful of project types, so screenshots show a realistic calendar instead of a
+ * sparse one. Every name and note is generic demo content.
+ */
 function fixture(): BrowserSnapshot {
   const today = localDay(new Date())
-  const at = (hour: number, minute: number) => new Date(today).setHours(hour, minute, 0, 0)
+  const at = (hour: number, minute = 0) => new Date(today).setHours(hour, minute, 0, 0)
+  // [from, to, project, gogh timer name, note]
+  const day: Array<[number, number, number, number, number, string, string]> = [
+    [7, 30, 7, 55, 3, '背单词', '晨读'],
+    [8, 0, 8, 45, 1, '高等数学', '极限与连续'],
+    [8, 55, 9, 40, 1, '线性代数', '特征值习题'],
+    [10, 0, 10, 45, 2, '英语', '阅读理解两篇'],
+    [10, 55, 11, 40, 2, '英语', '听力训练'],
+    [13, 30, 14, 15, 3, '论文', '读方法章节'],
+    [14, 25, 15, 10, 3, '论文', '整理笔记'],
+    [15, 20, 15, 50, 3, '代码', '跑通实验脚本'],
+    [16, 0, 16, 45, 4, '运动', '操场跑步'],
+    [17, 0, 17, 40, 1, '高等数学', '错题订正'],
+    [19, 0, 19, 45, 5, '编程', '数据结构练习'],
+    [19, 55, 20, 40, 5, '编程', '复盘与提交'],
+    [21, 0, 21, 45, 6, '阅读', '专业书一章'],
+    [22, 0, 22, 30, 6, '写作', '读书笔记'],
+  ]
   return {
     ...emptySnapshot(),
     projects: [
-      { id: 1, name: '数学学习', emoji: '📐', shortcut: '1', color: '#0B8043', bgeKeywords: '数学考研,高等数学,线性代数', llmPrompt: '上午的数学复习归入本项目。' },
-      { id: 2, name: 'AI 编程', emoji: '✨', shortcut: '2', color: '#176AA0', bgeKeywords: '人工智能,论文,代码', llmPrompt: 'AI 与编程相关工作归入本项目。' },
-      { id: 3, name: '小说写作', emoji: '✍️', shortcut: '3', color: '#E67C73', bgeKeywords: '小说写作,码字,大纲构思', llmPrompt: '晚间 19:00 后的文学构思归入本项目。' },
-      { id: 4, name: '其他', emoji: '◌', shortcut: '', color: '#7C8794', bgeKeywords: '', llmPrompt: '' },
+      { id: 1, name: '数学学习', emoji: '📐', shortcut: '1', color: '#0B8043', bgeKeywords: '数学,高数,线代,习题', llmPrompt: '数学类学习归入本项目。' },
+      { id: 2, name: '英语学习', emoji: '🔤', shortcut: '2', color: '#8E5BD0', bgeKeywords: '英语,单词,听力,阅读', llmPrompt: '英语类学习归入本项目。' },
+      { id: 3, name: '科研训练', emoji: '🔬', shortcut: '3', color: '#176AA0', bgeKeywords: '论文,实验,代码,笔记', llmPrompt: '科研与论文相关归入本项目。' },
+      { id: 4, name: '运动', emoji: '🏃', shortcut: '4', color: '#D9822B', bgeKeywords: '跑步,健身,运动', llmPrompt: '运动归入本项目。' },
+      { id: 5, name: '编程练习', emoji: '💻', shortcut: '5', color: '#2F9E8F', bgeKeywords: '编程,算法,数据结构', llmPrompt: '编程练习归入本项目。' },
+      { id: 6, name: '阅读写作', emoji: '📖', shortcut: '6', color: '#E67C73', bgeKeywords: '阅读,读书,写作,笔记', llmPrompt: '阅读与写作归入本项目。' },
+      { id: 7, name: '其他', emoji: '◌', shortcut: '', color: '#7C8794', bgeKeywords: '', llmPrompt: '' },
     ],
-    blocks: [
-      { id: 1, startMs: at(9, 0), endMs: at(10, 40), projectId: 1, note: '', isImported: true, sourceName: '线代复习' },
-      { id: 2, startMs: at(10, 40), endMs: at(11, 25), projectId: 1, note: '习题与复盘', isImported: true, sourceName: '线代复习' },
-      { id: 3, startMs: at(13, 10), endMs: at(14, 20), projectId: 4, note: '', isImported: true, sourceName: null },
-      // Very short sessions: one isolated sliver and two label-colliding neighbours.
-      { id: 4, startMs: at(11, 30), endMs: at(11, 35), projectId: 2, note: '', isImported: true, sourceName: '跑实验' },
-      { id: 5, startMs: at(16, 0), endMs: at(16, 1), projectId: 3, note: '', isImported: true, sourceName: '码字' },
-      { id: 6, startMs: at(16, 1), endMs: at(16, 3), projectId: 3, note: '', isImported: true, sourceName: '大纲' },
-    ],
-    pending: [
-      { id: 1, startMs: at(14, 45), endMs: at(15, 30) },
-    ],
+    blocks: day.map(([fromHour, fromMinute, toHour, toMinute, projectId, sourceName, note], index) => ({
+      id: index + 1,
+      startMs: at(fromHour, fromMinute),
+      endMs: at(toHour, toMinute),
+      projectId,
+      note,
+      isImported: true,
+      sourceName,
+    })),
+    pending: [],
     // 其他 is the fallback the native app creates, so the demo must protect it too.
-    fallbackProjectId: 4,
+    fallbackProjectId: 7,
     preferences: { snapMinutes: 5, blurPixels: 12, glassOpacity: 72, wallpaperPath: null, bakedWallpaperPath: null, semanticModelEnabled: false, llmEnabled: false, llmBaseUrl: '', llmApiKey: '', llmModel: '', accentColor: '#E8B15C', eventTint: 22, blockRadius: 6, goghPresets: '' },
     capture: { state: 'preview', detail: '演示数据（?demo=1）：非真实记录' },
     model: { state: 'ready' },
-    goghPresets: ['数学', '英语', '阅读', '写作', '科研', '分类'],
+    goghPresets: ['高等数学', '线性代数', '英语', '论文', '编程', '运动', '阅读', '写作'],
   }
 }
 

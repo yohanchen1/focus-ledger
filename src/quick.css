@@ -10,11 +10,11 @@ body:has(.quick-app) {
   padding: 0;
 }
 
-/* The HUD fills the whole window edge to edge: the acrylic sheet behind it IS the
-   glass, and Windows clips the sheet to the rounded corner preference set in Rust.
-   Any unpainted pixel would show the sheet as a grey block with a white rim, so the
-   card never leaves gaps and its own background stays translucent to let the blur
-   through. */
+/* The HUD fills the whole window edge to edge. A layered (transparent) window cannot
+   carry Windows acrylic, so the window is opaque and the OS paints the acrylic sheet
+   itself; the webview must therefore stay see-through, or the sheet is hidden behind
+   an opaque card. Windows clips the sheet to the rounded corner preference set in
+   Rust, so the pill needs no CSS radius of its own. */
 .quick-hud {
   --hud-accent: #9accb1;
   --hud-ink: #f3efe4;
@@ -28,12 +28,12 @@ body:has(.quick-app) {
   gap: 5px;
   padding: 6px 10px 10px 13px;
   overflow: hidden;
-  border: 1px solid rgb(234 245 224 / 13%);
+  border: 0;
   border-radius: 0;
   background:
-    radial-gradient(ellipse at top left, rgb(from var(--hud-accent) r g b / 17%), transparent 62%),
-    linear-gradient(145deg, rgb(25 37 31 / 62%), rgb(14 20 17 / 72%));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%);
+    radial-gradient(ellipse at top left, rgb(from var(--hud-accent) r g b / 14%), transparent 62%),
+    linear-gradient(145deg, rgb(18 28 23 / 34%), rgb(10 15 13 / 46%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
   color: var(--hud-ink);
   font: 500 11px/1.25 var(--ui);
   animation: quick-hud-arrive 160ms cubic-bezier(.2, .85, .3, 1) both;

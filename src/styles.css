@@ -1216,9 +1216,11 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   will-change: transform;
   contain: layout paint;
 }
+/* Hover lifts the fill only. Brightening the border as well drew a pale outline
+   around the block that read as a raised patch rather than a highlight. */
 .grid-event:hover {
   background: var(--event-tint-hover);
-  border-color: var(--event-border-hover);
+  border-color: var(--event-border);
   border-left-color: var(--event-accent);
 }
 /* Short blocks keep a single line instead of clipping two. */
@@ -1258,7 +1260,6 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   color: rgb(255 255 255 / 92%);
   background: var(--event-accent);
   border-radius: 3px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
 }
 .grid-event[data-sliver] .grid-resizer { height: 3px; }
 .grid-event[data-dragging] { cursor: grabbing; z-index: 5; box-shadow: 0 10px 24px rgb(0 0 0 / 55%); }
