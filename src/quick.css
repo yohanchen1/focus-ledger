@@ -7,30 +7,33 @@ body:has(.quick-app) {
 
 .quick-hud-stage {
   display: grid;
-  justify-items: end;
-  padding: 4px;
+  padding: 0;
 }
 
+/* The HUD fills the whole window edge to edge: the acrylic sheet behind it IS the
+   glass, and Windows clips the sheet to the rounded corner preference set in Rust.
+   Any unpainted pixel would show the sheet as a grey block with a white rim, so the
+   card never leaves gaps and its own background stays translucent to let the blur
+   through. */
 .quick-hud {
   --hud-accent: #9accb1;
   --hud-ink: #f3efe4;
   --hud-muted: #acb8ae;
   position: relative;
-  /* The native window is 320x84; 4px stage padding leaves 312x76 for the pill. */
-  width: min(100%, 312px);
-  height: 76px;
+  width: 100%;
+  height: 100%;
   display: grid;
   grid-template-rows: 30px 22px;
   align-content: center;
   gap: 5px;
-  padding: 7px 8px 9px 11px;
+  padding: 6px 10px 10px 13px;
   overflow: hidden;
-  border: 1px solid rgb(234 245 224 / 18%);
-  border-radius: 20px;
+  border: 1px solid rgb(234 245 224 / 13%);
+  border-radius: 0;
   background:
-    radial-gradient(ellipse at top left, rgb(from var(--hud-accent) r g b / 19%), transparent 62%),
-    linear-gradient(145deg, rgb(25 37 31 / 98%), rgb(14 20 17 / 98%));
-  box-shadow: 0 2px 4px rgb(0 0 0 / 38%), inset 0 1px 0 rgb(255 255 255 / 7%);
+    radial-gradient(ellipse at top left, rgb(from var(--hud-accent) r g b / 17%), transparent 62%),
+    linear-gradient(145deg, rgb(25 37 31 / 62%), rgb(14 20 17 / 72%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%);
   color: var(--hud-ink);
   font: 500 11px/1.25 var(--ui);
   animation: quick-hud-arrive 160ms cubic-bezier(.2, .85, .3, 1) both;

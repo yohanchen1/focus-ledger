@@ -263,6 +263,43 @@ fn register_shortcut(app: &AppHandle) -> String {
     "Tray menu".into()
 }
 
+/// Rounds the quick window's corners and drops the system 1px border, so the acrylic
+/// glass card reads as a floating pill instead of a square sheet with a white rim.
+///
+/// The webview card fills the window edge to edge; Windows clips the whole sheet to
+/// the rounded corner preference, which is what gives the pill its shape.
+#[cfg(windows)]
+fn style_quick_window(card: &WebviewWindow) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWA_COLOR_NONE, DWMWCP_ROUND,
+    };
+    let Ok(hwnd) = card.hwnd() else { return };
+    let hwnd = hwnd.0 as HWND;
+    let round: i32 = DWMWCP_ROUND as i32;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &round as *const i32 as *const core::ffi::c_void,
+            4,
+        )
+    };
+    let none = DWMWA_COLOR_NONE;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &none as *const u32 as *const core::ffi::c_void,
+            4,
+        )
+    };
+}
+
+#[cfg(not(windows))]
+fn style_quick_window(_card: &WebviewWindow) {}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let calendar = MenuItem::with_id(app, "calendar", "Open Focus Ledger", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick", "Log a focus session", true, None::<&str>)?;
@@ -331,6 +368,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(card) = handle.get_webview_window("quick") {
         let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
         let _ = card.set_effects(effects);
+        style_quick_window(&card);
     }
     let status_handle = handle.clone();
     let sync_handle = handle.clone();

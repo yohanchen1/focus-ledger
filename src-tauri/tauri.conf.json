@@ -34,7 +34,7 @@
         "focus": false,
         "focusable": false,
         "transparent": true,
-        "shadow": false,
+        "shadow": true,
         "visible": false
       }
     ],
