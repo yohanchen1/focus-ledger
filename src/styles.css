@@ -553,7 +553,6 @@ details.rail-daily > .daily-list { margin-top: 8px; }
 /* the window itself is transparent; only the card paints */
 .quick-stage { display: grid; place-items: center; min-height: 100dvh; padding: 0; }
 .quick-app, .quick-app body, .quick-app .app { background: transparent; }
-.quick-app .atmosphere { background: transparent; }
 .quick-app .atmosphere::after { content: none; }
 .quick-app .atmosphere-sun { display: none; }
 
@@ -811,7 +810,7 @@ details.rail-daily > .daily-list { margin-top: 8px; }
 
 .toast-stage { display: grid; place-items: center; min-height: 100dvh; padding: 0; }
 .quick-app, .quick-app body, .quick-app .app { background: transparent; }
-.quick-app .atmosphere, .quick-app .atmosphere::after, .quick-app .atmosphere-sun { display: none; }
+.quick-app .atmosphere::after { content: none; }
 
 .toast-card {
   position: relative;

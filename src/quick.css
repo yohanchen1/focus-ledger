@@ -3,7 +3,21 @@ body:has(.quick-app) {
   background: transparent;
 }
 
-.quick-app .atmosphere { display: none; }
+/* The quick card shows the same wallpaper as the calendar, behind the glass tint, so
+   the two windows read as one app. A busy image would swallow the labels, so the
+   wallpaper sits under a dark scrim whose strength keeps the text legible. */
+.quick-app .atmosphere {
+  position: fixed;
+  inset: 0;
+  opacity: .5;
+}
+.quick-app .atmosphere::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, rgb(10 16 13 / 62%), rgb(6 10 8 / 74%));
+}
+.quick-app .atmosphere-sun { display: none; }
 
 .quick-hud-stage {
   display: grid;

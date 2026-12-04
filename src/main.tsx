@@ -106,7 +106,9 @@ function App() {
 
   return (
     <div className={quick ? 'app quick-app' : 'app'} style={style}>
-      {!quick && <Atmosphere wallpaperPath={wallpaperPath ?? null} />}
+      {/* The quick card shares the calendar's wallpaper behind its glass tint, so the
+          two windows read as one app. */}
+      <Atmosphere wallpaperPath={wallpaperPath ?? null} />
       {snapshot ? (
         quick
           ? (cardHidden ? null : <QuickCard key={promptVersion} snapshot={snapshot} />)
