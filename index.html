@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#182521" />
+    <style>html { background: #070b0a; }</style>
+    <title>Focus Ledger</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      // The quick card must be transparent down to the acrylic layer.
+      if (new URLSearchParams(location.search).get('view') === 'quick') {
+        document.documentElement.style.background = 'transparent';
+      }
+      // A blank window must be diagnosable: forward boot errors to a log file.
+      (function () {
+        var send = function (message) {
+          try { window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke('log_frontend', { message: message }); } catch (e) {}
+        };
+        window.addEventListener('error', function (e) { send('error: ' + e.message + ' @ ' + e.filename + ':' + e.lineno); });
+        window.addEventListener('unhandledrejection', function (e) { send('rejection: ' + (e.reason && e.reason.stack || e.reason)); });
+        window.addEventListener('load', function () {
+          send('load: readyState=' + document.readyState);
+          window.setTimeout(function () {
+            var root = document.getElementById('root');
+            send('mount-check: root children=' + (root ? root.children.length : 'no-root') + ' text=' + (root ? (root.textContent || '').slice(0, 60) : ''));
+          }, 3000);
+        });
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

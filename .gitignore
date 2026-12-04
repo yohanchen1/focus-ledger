@@ -1,0 +1,21 @@
+# Node / build output
+node_modules/
+dist/
+
+# Rust build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# Local scratch: diagnostics, DB backups, logs — never publish
+temp/
+
+# Local databases and extracted secrets, just in case they ever appear here
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+keys_data.rs
+
+# OS noise
+Thumbs.db
+.DS_Store
+*.local

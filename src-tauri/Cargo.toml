@@ -1,0 +1,53 @@
+[package]
+name = "focus-ledger"
+version = "0.1.0"
+description = "Offline focus calendar and gogh tray companion"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+notify = "8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset", "image-png"] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+fastembed = { version = "7", features = ["ort-download-binaries"] }
+window-vibrancy = "0.5"
+image = "0.25"
+ureq = "3"
+serde_json = "1"
+
+[dependencies.aes]
+version = "0.8"
+
+[dependencies.cbc]
+version = "0.1"
+features = ["alloc"]
+
+[dependencies.hmac]
+version = "0.12"
+
+[dependencies.sha1]
+version = "0.10"
+
+[dependencies.pbkdf2]
+version = "0.12"
+features = ["hmac"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
