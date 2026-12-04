@@ -1,104 +1,109 @@
+<div align="center">
+
 # Focus Ledger
 
-Focus Ledger is an offline Windows tray companion and calendar for **gogh (Focus with Your Avatar)**. It reads the focus sessions gogh writes on your own machine, places them on a local calendar, classifies them into your projects, and exports a daily report as Markdown. Everything stays in local SQLite — no account, no cloud, no telemetry.
+**为 gogh 打造的本地专注日历与托盘伴侣**
+**A local focus calendar & tray companion for gogh**
 
-> **Disclaimer:** Focus Ledger is an unofficial, open-source community companion tool and is not affiliated with, endorsed, or sponsored by ambr, Inc. or gogh Japan. It only reads local focus statistics on your own device and never modifies any game files.
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/yohanchen1/focus-ledger/releases)
+[![Release](https://img.shields.io/github/v/release/yohanchen1/focus-ledger)](https://github.com/yohanchen1/focus-ledger/releases)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-## Getting started
+[简体中文](#-功能) · [English](#english) · [下载 / Download](https://github.com/yohanchen1/focus-ledger/releases)
 
-1. Install Focus Ledger on Windows x64 and launch it. Select the clock icon in the notification area to open the calendar. Closing a window returns the app to the tray.
-2. Press **Alt + Space** for the focus card that pops up when a gogh timer finishes. If Windows or another app has registered that key, Focus Ledger tries **Ctrl + Alt + G**. The tray menu also has **Log a focus session**.
-3. Assign the session with **1** for **数学学习**, **2** for **AI 编程**, or **3** for **小说写作** (rename these to anything you like in Settings). Press **Enter** to save. Use left/right or the wheel to adjust one minute and up/down or Shift + wheel to adjust five minutes. When entering a duration yourself, **Keep unassigned** puts it in the pending list for later placement.
+</div>
 
-gogh's exact focus intervals and per-day totals sync onto the calendar automatically as gogh writes them — completed sessions appear as calendar blocks, not in a waiting queue. When gogh recorded the timer preset name (for example 数学), the block keeps that name as its title.
+---
 
-## Calendar and appearance
+## ✨ 功能
 
-Drag a block to move it, resize it from its edge, or drag across empty time to create a block. Drag a pending session onto a slot to place it. Select a block to edit the project, timer name, or note, nudge it in time, split it, or merge it with a block that touches either end. Day / week / month / year views, five-minute or one-minute snapping, and editable project colors, names, emoji, keywords, and keyboard shortcuts all live in Settings.
+- **📅 自动同步 gogh 专注记录** — 只读解密本地存档，精确专注时段直接落上日历，幂等导入永不重复。
+- **🏷️ 计时器名原样保留** — 正确解析 gogh 的字符计数前缀，中文预设名（数学 / 科研 / 弦…）不再截断。
+- **🧠 三级本地分类** — 手动学习映射 → 本地 BGE 语义模型（可选）→ 关键词匹配；**未命名就是未命名，绝不强制识别**。
+- **🔌 可选 LLM 引擎** — 任意 OpenAI 兼容接口（DeepSeek / OpenAI / Ollama），一键获取模型列表与余额，分类结果本地记忆。
+- **🗓️ 自绘日历** — 日 / 周 / 月 / 年视图，拖拽移动、拉伸、拆分、合并，5 分钟 / 1 分钟吸附。
+- **🪟 完成悬浮卡** — gogh 计时结束自动弹出右上角卡片，快捷归项目、调时长、写备注。
+- **🌅 本地壁纸毛玻璃** — 自选图片 / GIF，Rust 预烘焙模糊，空闲时零 GPU 滤镜开销。
+- **📋 一键专注日报** — 复制为 Markdown，保留 gogh 计时名，粘贴给任何 AI。
+- **🔒 纯本地** — SQLite 存储，无账号、无云端、无遥测；密钥只在你自己的机器上运行时派生。
 
-Choose a local image or GIF in **Settings**. Focus Ledger copies the image into its own wallpaper folder and pre-blurs it in Rust, so the glass UI never filters per frame. Adjust blur from 0–40 px and glass opacity from 20–95%.
+## 🚀 快速开始
 
-## Daily report
+从 [Releases](https://github.com/yohanchen1/focus-ledger/releases) 下载 `Focus.Ledger_x.y.z_x64-setup.exe`，双击安装（per-user，无需管理员）。
 
-Click **复制专注日报** (copy daily report) in the day view header. The export uses local time, includes per-project totals, and keeps the gogh timer name whenever it adds information:
-
-```markdown
-# 2026-12-04 专注日报
-
-**总专注时长**：2 小时 32 分钟（共 10 个时段）
-
-## 时段明细
-- 09:09–09:25 · 数学学习（gogh：数学） · 16 分钟
-  备注：真题模考
-- 20:03–21:43 · 小说写作（gogh：弦） · 1 小时 40 分钟
-
-## 项目汇总
-- 数学学习：26 分钟
-- 小说写作：1 小时 46 分钟
-```
-
-Paste it anywhere — the report is just text on your clipboard.
-
-## Automatic project assignment
-
-Every named import is classified locally, in this order:
-
-1. **Learned mapping** — a timer name you assigned by hand (card, editor, or settings) wins.
-2. **Local semantic model** — optional, off by default. `BAAI/bge-small-zh-v1.5` runs in-process via FastEmbed; project names and keywords are embedded once and cached, and a named timer matches the closest project above a confidence floor and margin. The model (~95 MB) downloads in the background to `%APPDATA%\FocusLedger\models` the first time you enable it in Settings; keyword matching covers the wait and a failed download can be retried from the same switch.
-3. **Optional LLM engine** — also off by default. Any OpenAI-compatible endpoint works (DeepSeek, OpenAI, a local Ollama); the engine only sees the timer name, the start time, and the classification rules you wrote for your projects. **获取模型与额度** fetches the endpoint's model list (click a chip to pick one; reasoning models get a 思考 badge) and, when the provider exposes it, the account balance. Classification results are remembered locally, so the same timer name is instant and offline next time.
-4. **Keyword matching** — exact containment first, then word-boundary matching for short preset labels (`数学` matches the keyword `数学考研`; a mid-word hit such as `分类` inside `Graph分类` is rejected), then ordered-subsequence matching, which catches Chinese abbreviations (`线代` inside `线性代数`) without matching noise.
-
-Unmatched named sessions, and every unnamed or `untitled` session, go to the default **其他** project — Focus Ledger never guesses a name that gogh did not record. The session's own preset name stays the record's title; the project only colors and groups it.
-
-### gogh sometimes stores no timer name
-
-Verified against real saves: some `StartPomodoroTimer` events carry a JSON argument with the preset name (`{"TimerName":"数学"}`), and some carry no argument at all — gogh simply did not record one. Unnamed records stay **未命名** and are never force-classified. Two ways to give them a project:
-
-- **Assign once by hand** — set a project on any block and the same timer name is remembered for next time.
-- **Time-of-day rules** (Settings → 时段兜底规则, off by default) — file unnamed records by the hour they started, e.g. 上午 → 数学学习 and 晚上 → 小说写作. Enabling a rule immediately re-files existing unnamed imports. These rules are opt-in precisely because they infer a project the record itself does not state.
-
-## gogh and local storage
-
-The app watches `%USERPROFILE%\AppData\LocalLow\gogh Japan\gogh` and syncs as gogh writes. Your database and copied wallpapers live under `%LOCALAPPDATA%\app.focusledger.desktop`.
-
-Press **导入 gogh 历史** to place every exact session on the calendar with the timer preset name gogh recorded. Imports are keyed, so repeated syncs never duplicate a block, and later syncs fill in preset names for older imports when the activity log provides them.
-
-## Build
-
-Use Node.js 22 or newer, pnpm, the Rust MSVC toolchain, Windows SDK, and Microsoft Edge WebView2. Run from the project folder.
+从源码构建：
 
 ```powershell
 pnpm install --frozen-lockfile
-pnpm tauri dev
 pnpm tauri build --bundles nsis
 ```
 
-The installer builds under `src-tauri/target/release/bundle/nsis/`. Windows uses the WebView2 runtime to render the calendar.
+要求：Node.js ≥ 22、pnpm、Rust MSVC 工具链、WebView2 运行时。
 
-### Troubleshooting
+## 🧠 工作原理
 
-**Calendar buttons do not respond.** WebView2 suspends rendering and input for windows it believes are occluded. Window-magnifier tools (for example Magpie) clone windows and can trip that detection, so the app looks fine but clicks and keys are swallowed. Focus Ledger starts its WebView with occlusion detection disabled (`--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding`); if buttons ever go dead again, check whether a screen-magnifier or overlay tool was started after the app.
+- gogh 将专注数据加密保存在本地（AES-128-CBC）。Focus Ledger 在**你的机器上**从 gogh 自身的 `global-metadata.dat` 运行时派生解密密钥，派生结果仅缓存于本地档案（落盘已混淆）。
+- 仓库只包含格式解析与解密算法——无游戏资源、无提取密钥、无破解补丁。
+- 全程只读，绝不修改游戏存档。
 
-## How gogh's focus data is read
+## 🗺️ 路线图
 
-gogh keeps its saves under `%USERPROFILE%\AppData\LocalLow\gogh Japan\gogh`. Each file is an AES-128-CBC blob: the first 16 bytes are the PBKDF2 salt, the next 16 are the IV, and the rest is ciphertext. The key is `PBKDF2-HMAC-SHA1(password, salt, 1000 iterations, 16 bytes)`.
+- [x] 自动同步与本地分类
+- [x] 双引擎（BGE + LLM）与接口探测
+- [ ] 界面截图与演示动图（项目完善后补充）
+- [ ] 更多语言 / 主题
 
-Every save class uses its own password, and those passwords live inside the metadata of the copy of gogh installed on **your** machine. Focus Ledger derives them at runtime by parsing `global-metadata.dat` from your own gogh install, then caches the discovered keys locally (masked at rest) so the next launch skips the search. This repository contains only the parsing and decryption algorithms — no game assets, no keys, nothing extracted from the game.
+## ⚠️ 免责声明
 
-Two files matter for the calendar:
+Focus Ledger 是非官方的开源社区工具，与 ambr, Inc. / gogh Japan 无关联、未获认可或赞助。它只读取你设备上的本地专注数据，不修改任何游戏文件。
 
-- `SaveData/ActivityLogData.bin` holds timestamped events. `StartPomodoroTimer` paired with the following `StopPomodoroTimer` gives the exact interval of every completed focus session; the start event's JSON argument carries the timer preset name.
-- `LocalCaches/FocusStatisticsCacheData.bin` holds per-day preset totals (one fixed 21-byte record per day and timer). Days that only appear here are shown as **day summaries** — they carry no start/end times, so they are never invented as timeline blocks.
-- `SaveData/TimerPresetSaveData.bin` holds the player's own timer preset list; Focus Ledger reads it so one-tap naming offers exactly the presets you defined in gogh.
+## 📄 许可证
 
-Note on string encodings: gogh's length prefixes count **UTF-8 characters, not bytes**, so a Chinese preset name spans more bytes than its prefix announces. The parsers here decode by character count for that reason.
+[MIT](LICENSE)
 
-## Legal & compliance notes
+---
 
-Focus Ledger reads save data that gogh encrypts locally. To respect that boundary, the tool **never ships any game-derived secret**: on first launch it derives the file passwords by parsing the metadata of the copy of gogh installed on **your own machine** (read-only), and caches them only inside your own profile. The repository therefore contains only format-handling algorithms — no game assets, no extracted keys, no artwork. The built-in background is a pure CSS gradient; use **Settings → Choose image** to pick your own gogh room screenshot as wallpaper.
+<div align="center">
 
-Focus Ledger is read-only: it never writes to, repairs, or fabricates gogh save files.
+## English
 
-## License
+</div>
+
+**Focus Ledger** is a local-first focus calendar and tray companion for **gogh (Focus with Your Avatar)**. It reads the focus sessions gogh writes on your own machine, places them on a calendar, classifies them into your projects, and exports a daily Markdown report. Everything stays in local SQLite — no account, no cloud, no telemetry.
+
+### ✨ Features
+
+- **📅 Automatic gogh sync** — read-only decryption of local saves; exact focus intervals land on the calendar, idempotent imports never duplicate.
+- **🏷️ Authentic timer names** — gogh's character-counted length prefixes are parsed correctly, so Chinese preset names survive intact.
+- **🧠 Three-tier local classification** — learned mapping → optional local BGE semantic model → keyword matching; **unnamed records stay unnamed, never force-classified**.
+- **🔌 Optional LLM engine** — any OpenAI-compatible endpoint (DeepSeek / OpenAI / Ollama); one click fetches the model list and balance, results are remembered locally.
+- **🗓️ Custom calendar** — day / week / month / year views, drag to move and resize, split and merge, 5- or 1-minute snapping.
+- **🪟 Completion card** — a HUD pops up when a gogh timer ends: assign a project, trim minutes, add a note.
+- **🌅 Local wallpaper** — pick any image or GIF; blur is pre-baked in Rust so the glass UI costs nothing at idle.
+- **📋 One-click daily report** — Markdown to your clipboard, gogh timer names included.
+- **🔒 Fully local** — SQLite storage; decryption keys are derived on your machine at runtime.
+
+### 🚀 Quick start
+
+Grab the installer from [Releases](https://github.com/yohanchen1/focus-ledger/releases), or build from source:
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm tauri build --bundles nsis
+```
+
+Requires Node.js ≥ 22, pnpm, the Rust MSVC toolchain, and the WebView2 runtime.
+
+### 🧠 How it works
+
+- gogh encrypts its focus data locally (AES-128-CBC). Focus Ledger derives the per-file keys **on your machine** from gogh's own `global-metadata.dat` at runtime; discovered keys are cached inside your profile only (masked at rest).
+- The repository ships format-parsing and decryption algorithms only — no game assets, no extracted keys, no cracks.
+- Strictly read-only: gogh save files are never modified.
+
+### ⚠️ Disclaimer
+
+Focus Ledger is an unofficial, open-source community tool, not affiliated with, endorsed, or sponsored by ambr, Inc. or gogh Japan. It only reads local focus statistics on your own device and never modifies game files.
+
+### 📄 License
 
 [MIT](LICENSE)
