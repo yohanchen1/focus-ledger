@@ -43,9 +43,7 @@ A local-first focus calendar & tray companion for **gogh (Focus with Your Avatar
 
 ## 🚀 Quick start
 
-**Updates**: Settings → 检查更新 fetches the newest release from GitHub, verifies its
-signature and installs it. The installer is signed with a key that never leaves the
-maintainer's machine; the public half ships in the app.
+**Updates**: Settings → 检查更新 finds the newest release and installs it in place.
 
 
 Grab the installer from [Releases](https://github.com/yohanchen1/focus-ledger/releases), or build from source:
