@@ -2,10 +2,16 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
   "description": "Local event delivery plus the native file picker used for wallpapers",
-  "windows": ["main", "quick"],
+  "windows": [
+    "main",
+    "quick"
+  ],
   "permissions": [
+    "core:app:default",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

@@ -1545,3 +1545,8 @@ details.rail-daily > .daily-list { margin-top: 8px; }
 }
 
 .preset-readout { margin: 10px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.5; }
+
+/* About / self-update row inside settings. */
+.about-section { display: grid; gap: 7px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--stroke); }
+.about-version { color: var(--amber); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.about-status { margin: 0; color: var(--amber); font-size: 11.5px; }

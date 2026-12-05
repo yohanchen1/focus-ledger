@@ -1,6 +1,9 @@
 import { ImagePlus, Plus, Settings2, Trash2 } from 'lucide-react'
-import { useRef, useState, type FormEvent } from 'react'
-import { bridge } from './bridge'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { getVersion } from '@tauri-apps/api/app'
+import { check } from '@tauri-apps/plugin-updater'
+import { relaunch } from '@tauri-apps/plugin-process'
+import { bridge, native } from './bridge'
 import { errorMessage, normalizeHex, projectColor, type Appearance, type LlmEndpointInfo, type Project, type Snapshot, type TimeRules } from './ledger'
 import { Button, Dialog, DialogContent, DialogTrigger, type NoticeData } from './ui'
 import { t } from './i18n'
@@ -84,6 +87,15 @@ function SettingsForm({ snapshot, onPreview, onRefresh, onNotice }: SettingsProp
   const [llmProbe, setLlmProbe] = useState<LlmEndpointInfo | null>(null)
   const [probing, setProbing] = useState(false)
   const [probeNote, setProbeNote] = useState('')
+  // Self-update: the version is read from the running bundle; the updater compares it
+  // against the GitHub release manifest.
+  const [appVersion, setAppVersion] = useState(native ? '…' : '0.1.0（预览）')
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState('')
+  useEffect(() => {
+    if (!native) return
+    getVersion().then(setAppVersion).catch(() => setAppVersion('—'))
+  }, [])
   const model = snapshot.model ?? { state: 'off' as const }
   const modelEnabled = preferences.semanticModelEnabled
   const llmEnabled = preferences.llmEnabled
@@ -179,9 +191,35 @@ function SettingsForm({ snapshot, onPreview, onRefresh, onNotice }: SettingsProp
     }
   }
 
+  /** Checks GitHub Releases for a newer build and, if found, installs and restarts. */
+  async function checkForUpdate() {
+    if (updateBusy) return
+    setUpdateBusy(true)
+    setUpdateStatus(t('正在检查更新…'))
+    try {
+      const update = await check()
+      if (!update) {
+        setUpdateStatus(t('已是最新版本。'))
+        onNotice({ text: t('已是最新版本。') })
+        return
+      }
+      setUpdateStatus(t('发现新版本 v{version}，正在下载并安装…', { version: update.version }))
+      onNotice({ text: t('发现新版本 v{version}，正在下载并安装…', { version: update.version }) })
+      await update.downloadAndInstall()
+      setUpdateStatus(t('更新完成，正在重启…'))
+      onNotice({ text: t('更新完成，正在重启…') })
+      await relaunch()
+    } catch (reason) {
+      const detail = errorMessage(reason)
+      setUpdateStatus(t('检查更新失败：{detail}', { detail }))
+      onNotice({ text: detail, isError: true })
+    } finally {
+      setUpdateBusy(false)
+    }
+  }
+
   /** Asks the endpoint for its model list and balance, using the form's current values. */
-  async function probeLlm() {
-    if (probing) return
+  async function probeLlm() {    if (probing) return
     if (!llm.baseUrl.trim()) {
       setProbeNote(t('请先填写接口地址。'))
       return
@@ -414,6 +452,16 @@ function SettingsForm({ snapshot, onPreview, onRefresh, onNotice }: SettingsProp
                 </select>
               </label>
             ))}
+          </div>
+          <div className="about-section">
+            <div className="settings-line">
+              <span>{t('应用版本')}</span>
+              <span className="about-version">{appVersion}</span>
+            </div>
+            <Button size="sm" variant="outline" disabled={updateBusy || !native}
+              onClick={() => void checkForUpdate()}>{updateBusy ? t('正在检查更新…') : t('检查更新')}</Button>
+            {updateStatus && <p className="about-status" role="status">{updateStatus}</p>}
+            <p className="project-hint">{t('连接 GitHub Releases 检查新版本；发现新版会自动下载安装并重启。')}</p>
           </div>
         </div>
       </form>
