@@ -15,7 +15,9 @@ const bundleDir = join(root, 'src-tauri/target/release/bundle/nsis')
 // underscores, so find the built file instead of guessing its name.
 const built = readdirSync(bundleDir).find((name) => name.endsWith('_x64-setup.exe'))
 if (!built) throw new Error(`no installer found in ${bundleDir}`)
-const asset = `Focus.Ledger_${version}_x64-setup.exe`
+// The signature's trusted comment names the file it covers ("FocusLedger_<v>_x64-setup.exe"),
+// and minisign verifies that name, so the release asset must use exactly that name.
+const asset = `FocusLedger_${version}_x64-setup.exe`
 const signature = readFileSync(join(bundleDir, `${built}.sig`), 'utf8').trim()
 
 const notesIndex = process.argv.indexOf('--notes')
@@ -28,7 +30,7 @@ const manifest = {
   platforms: {
     'windows-x86_64': {
       signature,
-      url: `https://github.com/${repo}/releases/download/v${version}/${asset}`,
+      url: `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(asset)}`,
     },
   },
 }

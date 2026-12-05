@@ -1599,6 +1599,7 @@ dependencies = [
  "fastembed",
  "hmac",
  "image",
+ "minisign-verify",
  "notify",
  "pbkdf2",
  "rusqlite",

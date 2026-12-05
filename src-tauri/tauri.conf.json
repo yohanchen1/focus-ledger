@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Focus Ledger",
+  "productName": "FocusLedger",
   "version": "0.1.1",
   "identifier": "app.focusledger.desktop",
   "build": {

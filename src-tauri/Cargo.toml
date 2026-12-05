@@ -44,6 +44,11 @@ version = "0.10"
 version = "0.12"
 features = ["hmac"]
 
+[dev-dependencies]
+# Used by the test that verifies a built installer against its signature, so a
+# signing mismatch is caught before it ships.
+minisign-verify = "0.3"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 

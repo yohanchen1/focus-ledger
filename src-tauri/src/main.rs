@@ -51,3 +51,63 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("Focus Ledger could not start");
 }
+
+#[cfg(test)]
+mod updater_tests {
+    /// Verifies a built installer against its .sig with the same minisign code the
+    /// updater plugin uses, so a signing mismatch is caught before it ships.
+    #[test]
+    fn signed_installer_verifies_against_its_signature() {
+        let bundle = std::path::Path::new("target/release/bundle/nsis");
+        let Ok(dir) = std::fs::read_dir(bundle) else { return };
+        let mut installer = None;
+        let mut signature = None;
+        for entry in dir.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with("_x64-setup.exe") { installer = Some(entry.path()); }
+            if name.ends_with("_x64-setup.exe.sig") { signature = Some(entry.path()); }
+        }
+        let (Some(installer), Some(signature)) = (installer, signature) else {
+            println!("no signed bundle present; skipping");
+            return;
+        };
+        let bytes = std::fs::read(&installer).unwrap();
+        let sig_text = std::fs::read_to_string(&signature).unwrap();
+        let sig_decoded = String::from_utf8(
+            base64_decode(&sig_text).expect("signature is base64"),
+        ).expect("signature decodes to text");
+        let pub_raw = std::fs::read_to_string(
+            std::path::Path::new(r"C:\Users\16605\.tauri\focus-ledger-updater.key.pub")
+        ).expect("public key");
+        let pub_decoded = String::from_utf8(
+            base64_decode(pub_raw.trim()).expect("pubkey is base64"),
+        ).expect("pubkey decodes to text");
+        let public_key = minisign_verify::PublicKey::decode(&pub_decoded).expect("public key parses");
+        let signature = minisign_verify::Signature::decode(&sig_decoded).expect("signature parses");
+        public_key.verify(&bytes, &signature, true).expect("signature matches the installer");
+        println!("signature verified for {}", installer.file_name().unwrap().to_string_lossy());
+    }
+
+    fn base64_decode(text: &str) -> Option<Vec<u8>> {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut lookup = [255u8; 256];
+        for (index, byte) in ALPHABET.iter().enumerate() {
+            lookup[*byte as usize] = index as u8;
+        }
+        let bytes: Vec<u8> = text.bytes().filter(|b| *b != b'=' && *b != b'\n' && *b != b'\r').collect();
+        let mut out = Vec::new();
+        for chunk in bytes.chunks(4) {
+            let mut buffer = 0u32;
+            for (index, byte) in chunk.iter().enumerate() {
+                let value = lookup[*byte as usize];
+                if value == 255 { return None; }
+                buffer |= (value as u32) << (18 - 6 * index);
+            }
+            out.push((buffer >> 16) as u8);
+            if chunk.len() > 2 { out.push((buffer >> 8) as u8); }
+            if chunk.len() > 3 { out.push(buffer as u8); }
+        }
+        Some(out)
+    }
+}

@@ -43,6 +43,10 @@
 
 ## 🚀 快速开始
 
+**自动更新**：设置 → 检查更新 会从 GitHub 拉取最新版本，验签后自动下载安装。安装包由发布者
+本机的私钥签名（私钥绝不外传），公钥随应用分发。
+
+
 从 [Releases](https://github.com/yohanchen1/focus-ledger/releases) 下载 `Focus.Ledger_x.y.z_x64-setup.exe`，双击安装（per-user，无需管理员）。
 
 从源码构建：
