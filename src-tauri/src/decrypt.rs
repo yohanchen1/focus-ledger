@@ -316,11 +316,12 @@ fn scan_parallel(
     })
 }
 
-/// Structural check for `FocusStatisticsCacheData.bin`: a run of fixed 21-byte records,
-/// each starting with the member count, covering most of the buffer.
+/// Structural check for `FocusStatisticsCacheData.bin`: a run of consecutive daily
+/// records with strictly increasing dates. A wrong password cannot produce even two.
 pub fn looks_like_focus_statistics(plaintext: &[u8]) -> bool {
     let entries = parse_focus_statistics(plaintext);
-    !entries.is_empty() && entries.len() * RECORD_LEN + 13 >= plaintext.len() / 2
+    entries.len() >= 2
+        && entries.windows(2).all(|pair| pair[0].day_ms < pair[1].day_ms)
 }
 
 /// Structural check for `ActivityLogData.bin`: a chain of timestamped, length-prefixed
@@ -365,38 +366,90 @@ pub fn parse_preset_names(plaintext: &[u8]) -> Vec<String> {
 /// A decrypted daily focus entry from `FocusStatisticsCacheData.bin`.
 #[derive(Debug, Clone)]
 pub struct DailyEntry {
-    /// Offset of the record inside the plaintext, used for stable identity.
+    /// Position in the record list, for stable ordering.
     pub index: usize,
+    /// Local midnight of the day, taken from the record's own KeyDate.
+    pub day_ms: i64,
     pub play_time_seconds: i32,
     pub timer_time_seconds: i32,
     pub timer_list_count: i32,
+    /// The presets gogh ran that day, with the seconds each accumulated.
+    pub timers: Vec<(String, i64)>,
 }
 
-/// Record layout (21 bytes): member count, 8-byte KeyDate, three i32 fields.
-const RECORD_LEN: usize = 21;
-
-/// Parses the decrypted focus-statistics cache. Records are stored in ascending date
-/// order with a uniform one-day step, so the caller can anchor the final record to the
-/// file's modification time.
+/// Parses the decrypted focus-statistics cache.
+///
+/// The file is a per-day record list: `[04] KeyDate(8) PlayTime(4) TimerTime(4)
+/// Count(4)`, followed by `Count` inline timer entries, each `[02] marker(4)
+/// char-count(4) name(utf8) seconds(4)`. The list covers every day since the game was
+/// installed, so records are *variable length* — a fixed stride misreads everything
+/// after the first day that used a named preset.
 pub fn parse_focus_statistics(plaintext: &[u8]) -> Vec<DailyEntry> {
     let mut entries = Vec::new();
-    let mut offset = 13;
-    while offset + RECORD_LEN <= plaintext.len() && plaintext[offset] == 4 {
-        let field = |at: usize| {
-            i32::from_le_bytes([
-                plaintext[offset + at],
-                plaintext[offset + at + 1],
-                plaintext[offset + at + 2],
-                plaintext[offset + at + 3],
-            ])
+    let mut at = 13usize;
+    while at + 21 <= plaintext.len() {
+        if plaintext[at] != 4 {
+            at += 1;
+            continue;
+        }
+        let raw = u64::from_le_bytes(plaintext[at + 1..at + 9].try_into().unwrap());
+        let ticks = raw as i128 - TWO_POW_63;
+        let day_ms = (ticks - TICKS_AT_UNIX_EPOCH) / 10_000;
+        if !(1_600_000_000_000..=2_100_000_000_000).contains(&day_ms) {
+            at += 1;
+            continue;
+        }
+        let field = |offset: usize| {
+            i32::from_le_bytes(plaintext[at + offset..at + offset + 4].try_into().unwrap())
         };
+        let play_time_seconds = field(9);
+        let timer_time_seconds = field(13);
+        let timer_list_count = field(17);
+        if !(0..=64).contains(&timer_list_count) {
+            at += 1;
+            continue;
+        }
+        let mut cursor = at + 21;
+        let mut timers = Vec::new();
+        let mut intact = true;
+        for _ in 0..timer_list_count {
+            // [02] marker(4) char-count(4) name(utf8) seconds(4)
+            if cursor + 13 > plaintext.len() || plaintext[cursor] != 2 {
+                intact = false;
+                break;
+            }
+            let chars = u32::from_le_bytes(plaintext[cursor + 5..cursor + 9].try_into().unwrap())
+                as usize;
+            if !(1..=32).contains(&chars) {
+                intact = false;
+                break;
+            }
+            let Some((name, consumed)) = take_chars(plaintext, cursor + 9, chars) else {
+                intact = false;
+                break;
+            };
+            let seconds_at = cursor + 9 + consumed;
+            if seconds_at + 4 > plaintext.len() {
+                intact = false;
+                break;
+            }
+            let seconds = i32::from_le_bytes(plaintext[seconds_at..seconds_at + 4].try_into().unwrap());
+            timers.push((name, seconds as i64));
+            cursor = seconds_at + 4;
+        }
+        if !intact {
+            at += 1;
+            continue;
+        }
         entries.push(DailyEntry {
             index: entries.len(),
-            play_time_seconds: field(9),
-            timer_time_seconds: field(13),
-            timer_list_count: field(17),
+            day_ms: ticks_to_epoch_ms(day_ms as i64),
+            play_time_seconds,
+            timer_time_seconds,
+            timer_list_count,
+            timers,
         });
-        offset += RECORD_LEN;
+        at = cursor;
     }
     entries
 }
@@ -412,51 +465,18 @@ pub struct TimerEntry {
     pub seconds: i64,
 }
 
-/// Marker that precedes every timer entry in the statistics tail.
-const TIMER_ENTRY_MARKER: u32 = 0xFFFF_FFF6;
-/// Bytes consumed by the fixed daily records before the timer-entry list begins.
-const DAILY_RECORDS_END: usize = 13 + 375 * RECORD_LEN;
-
-/// Parses the timer-entry list that follows the fixed daily records. Each entry is the
-/// preset name, its seconds, and the daily record it belongs to.
-pub fn parse_timer_entries(plaintext: &[u8]) -> Vec<TimerEntry> {
-    let mut entries = Vec::new();
-    let tail = match plaintext.get(DAILY_RECORDS_END..) {
-        Some(bytes) => bytes,
-        None => return entries,
-    };
-    let mut offset = 0;
-    while offset + 16 <= tail.len() {
-        let marker = u32::from_le_bytes(tail[offset..offset + 4].try_into().unwrap());
-        let name_len = u32::from_le_bytes(tail[offset + 4..offset + 8].try_into().unwrap()) as usize;
-        // one byte of string marker sits between the length and the name, and the length
-        // counts characters, so a Chinese preset name spans more bytes than it announces
-        let name_start = offset + 9;
-        if marker != TIMER_ENTRY_MARKER || !(2..=60).contains(&name_len) {
-            offset += 1;
-            continue;
-        }
-        let Some((preset, consumed)) = take_chars(tail, name_start, name_len - 1) else {
-            offset += 1;
-            continue;
-        };
-        let seconds_at = name_start + consumed;
-        if preset.chars().any(char::is_control) || seconds_at + 4 > tail.len() {
-            offset += 1;
-            continue;
-        }
-        let seconds = i32::from_le_bytes(tail[seconds_at..seconds_at + 4].try_into().unwrap()) as i64;
-        let mut cursor = seconds_at + 4;
-        let mut day_ms = 0;
-        if cursor + RECORD_LEN <= tail.len() && tail[cursor] == 4 {
-            let raw = u64::from_le_bytes(tail[cursor + 1..cursor + 9].try_into().unwrap());
-            day_ms = ticks_to_epoch_ms(((raw as i128 - TWO_POW_63 - TICKS_AT_UNIX_EPOCH) / 10_000) as i64);
-            cursor += RECORD_LEN;
-        }
-        entries.push(TimerEntry { day_ms, preset: preset.to_owned(), seconds });
-        offset = cursor;
-    }
+/// Every per-preset timer entry across the parsed days, in day order.
+pub fn flatten_timer_entries(entries: &[DailyEntry]) -> Vec<TimerEntry> {
     entries
+        .iter()
+        .flat_map(|day| {
+            day.timers.iter().map(move |(preset, seconds)| TimerEntry {
+                day_ms: day.day_ms,
+                preset: preset.clone(),
+                seconds: *seconds,
+            })
+        })
+        .collect()
 }
 
 /// One event from `ActivityLogData.bin`.
@@ -661,46 +681,44 @@ mod tests {
     }
 
     #[test]
-    fn focus_statistics_records_are_parsed_at_21_bytes() {
+    fn focus_statistics_records_parse_with_inline_entries() {
+        // Day records are variable length: [04] KeyDate(8) play(4) timer(4) count(4)
+        // followed by count × entries, each [02] marker(4) char-count(4) name utf8
+        // seconds(4). A 21-byte stride misreads everything after the first named day.
         let mut plaintext = vec![0u8; 13];
-        for index in 0..3i32 {
-            plaintext.push(4);
-            plaintext.extend_from_slice(&[0u8; 8]);
-            plaintext.extend_from_slice(&(index * 10).to_le_bytes());
-            plaintext.extend_from_slice(&(index * 100).to_le_bytes());
-            plaintext.extend_from_slice(&0i32.to_le_bytes());
-        }
+        let ticks = |day_ms: i128| ((day_ms * 10_000 + TICKS_AT_UNIX_EPOCH + TWO_POW_63) as u64).to_le_bytes();
+        // Day 1: no entries.
+        plaintext.push(4);
+        plaintext.extend_from_slice(&ticks(1_763_280_000_000));
+        plaintext.extend_from_slice(&10i32.to_le_bytes());
+        plaintext.extend_from_slice(&0i32.to_le_bytes());
+        plaintext.extend_from_slice(&0i32.to_le_bytes());
+        // Day 2: one 数学 entry (2 characters, 6 bytes) with 3582 seconds.
+        plaintext.push(4);
+        let day2 = 1_763_289_600_000i128;
+        plaintext.extend_from_slice(&ticks(day2));
+        plaintext.extend_from_slice(&5i32.to_le_bytes());
+        plaintext.extend_from_slice(&3582i32.to_le_bytes());
+        plaintext.extend_from_slice(&1i32.to_le_bytes());
+        plaintext.push(2);
+        plaintext.extend_from_slice(&(-7i32).to_le_bytes());
+        plaintext.extend_from_slice(&2i32.to_le_bytes());
+        plaintext.extend_from_slice("数学".as_bytes());
+        plaintext.extend_from_slice(&3582i32.to_le_bytes());
         let entries = parse_focus_statistics(&plaintext);
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[1].play_time_seconds, 10);
-        assert_eq!(entries[2].timer_time_seconds, 200);
-    }
-
-    #[test]
-    fn timer_entries_keep_utf8_preset_names() {
-        let preset = "数学";
-        let mut plaintext = vec![0u8; DAILY_RECORDS_END];
-        let mut entry = Vec::new();
-        entry.extend_from_slice(&TIMER_ENTRY_MARKER.to_le_bytes());
-        // gogh's length prefix counts characters plus the one-byte string marker, so a
-        // two-character Chinese name is announced as 3 even though it spans 6 bytes.
-        entry.extend_from_slice(&(preset.chars().count() as u32 + 1).to_le_bytes());
-        entry.push(1);
-        entry.extend_from_slice(preset.as_bytes());
-        entry.extend_from_slice(&3582i32.to_le_bytes());
-        // the daily record that owns this entry
-        entry.push(4);
-        let ticks = 1_763_289_600_000i128 * 10_000 + TICKS_AT_UNIX_EPOCH + TWO_POW_63;
-        entry.extend_from_slice(&(ticks as u64).to_le_bytes());
-        entry.extend_from_slice(&[0u8; 12]);
-        plaintext.extend_from_slice(&entry);
-        let entries = parse_timer_entries(&plaintext);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].preset, preset);
-        assert_eq!(entries[0].seconds, 3582);
-        // gogh stores local wall-clock time, so the parsed day is that instant in the
-        // local zone, not the raw value read as UTC.
-        assert_eq!(entries[0].day_ms, ticks_to_epoch_ms(1_763_289_600_000));
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].play_time_seconds, 10);
+        assert_eq!(entries[0].day_ms, ticks_to_epoch_ms(1_763_280_000_000));
+        assert_eq!(entries[1].timer_time_seconds, 3582);
+        assert_eq!(entries[1].timers, vec![("数学".to_string(), 3582)]);
+        // The record's own KeyDate supplies the day, in local wall-clock terms.
+        assert_eq!(entries[1].day_ms, ticks_to_epoch_ms(1_763_289_600_000));
+        // The flattened timer entries feed the daily-totals sync.
+        let timers = flatten_timer_entries(&entries);
+        assert_eq!(timers.len(), 1);
+        assert_eq!(timers[0].day_ms, ticks_to_epoch_ms(1_763_289_600_000));
+        assert_eq!(timers[0].preset, "数学");
+        assert!(looks_like_focus_statistics(&plaintext));
     }
 
     fn activity_record(unix_ms: i64, kind: &str, argument: Option<&str>) -> Vec<u8> {

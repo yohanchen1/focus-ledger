@@ -110,19 +110,24 @@ impl Reader {
         decrypt::parse_preset_names(&plaintext)
     }
 
-    /// Reads every day that carries focus time. The cache stores one record per day in
-    /// ascending order with a uniform one-day step, so the newest record anchors the
-    /// series to the file's own modification date.
+    /// Reads every day that carries focus time. Each record carries its own KeyDate, so
+    /// no anchoring is needed.
     pub fn read_focus_days(&self, root: &Path) -> Option<Vec<FocusDay>> {
         let cache = root.join(FOCUS_CACHE);
         let blob = fs::read(&cache).ok()?;
         let (_password, plaintext) = decrypt::decrypt_file(&blob, &self.passwords, decrypt::looks_like_focus_statistics)?;
         let entries = decrypt::parse_focus_statistics(&plaintext);
-        if entries.is_empty() {
-            return None;
-        }
-        let anchor = local_midnight_ms(&cache)?;
-        Some(entries_to_days(&entries, anchor))
+        let days: Vec<FocusDay> = entries
+            .iter()
+            .filter(|entry| entry.play_time_seconds > 0 || entry.timer_time_seconds > 0)
+            .map(|entry| FocusDay {
+                start_ms: entry.day_ms,
+                play_time_seconds: entry.play_time_seconds,
+                timer_time_seconds: entry.timer_time_seconds,
+                timer_entries: entry.timer_list_count,
+            })
+            .collect();
+        (!days.is_empty()).then_some(days)
     }
 
     /// Reads gogh's per-day timer totals together with the preset name it recorded.
@@ -135,7 +140,7 @@ impl Reader {
         else {
             return Vec::new();
         };
-        decrypt::parse_timer_entries(&plaintext)
+        decrypt::flatten_timer_entries(&decrypt::parse_focus_statistics(&plaintext))
     }
 
     /// Reads every completed focus session from the activity log, as epoch milliseconds.
@@ -184,29 +189,6 @@ fn preset_data_path(root: &Path) -> Option<PathBuf> {
         .filter_map(Result::ok)
         .map(|profile| profile.path().join("SaveData").join(TIMER_PRESETS))
         .find(|candidate| candidate.is_file())
-}
-
-fn entries_to_days(entries: &[DailyEntry], newest_day_ms: i64) -> Vec<FocusDay> {
-    let last = entries.len() as i64 - 1;
-    entries
-        .iter()
-        .filter(|entry| entry.play_time_seconds > 0 || entry.timer_time_seconds > 0)
-        .map(|entry| FocusDay {
-            start_ms: newest_day_ms - (last - entry.index as i64) * 86_400_000,
-            play_time_seconds: entry.play_time_seconds,
-            timer_time_seconds: entry.timer_time_seconds,
-            timer_entries: entry.timer_list_count,
-        })
-        .collect()
-}
-
-fn local_midnight_ms(path: &Path) -> Option<i64> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let seconds = modified.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-    let local = chrono::DateTime::from_timestamp(seconds, 0)?.with_timezone(&chrono::Local);
-    let date = local.date_naive();
-    let midnight = date.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).single()?;
-    Some(midnight.timestamp_millis())
 }
 
 fn locate_metadata() -> Option<PathBuf> {
@@ -389,16 +371,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn days_map_backwards_from_the_anchor() {
+    #[test]
+    fn days_come_from_the_records_own_keydate() {
+        // Records no longer need an anchor: each carries the day it belongs to, and
+        // zero-activity days are dropped while days with time are kept as-is.
         let entries = vec![
-            DailyEntry { index: 0, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0 },
-            DailyEntry { index: 1, play_time_seconds: 60, timer_time_seconds: 120, timer_list_count: 1 },
-            DailyEntry { index: 2, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0 },
+            DailyEntry { index: 0, day_ms: 1_763_280_000_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
+            DailyEntry { index: 1, day_ms: 1_763_289_600_000, play_time_seconds: 60, timer_time_seconds: 120, timer_list_count: 1, timers: vec![] },
+            DailyEntry { index: 2, day_ms: 1_763_298_240_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
         ];
-        let anchor = 1_763_289_600_000; // 2025-11-14 UTC midnight
-        let days = entries_to_days(&entries, anchor);
+        let days: Vec<FocusDay> = entries
+            .iter()
+            .filter(|entry| entry.play_time_seconds > 0 || entry.timer_time_seconds > 0)
+            .map(|entry| FocusDay {
+                start_ms: entry.day_ms,
+                play_time_seconds: entry.play_time_seconds,
+                timer_time_seconds: entry.timer_time_seconds,
+                timer_entries: entry.timer_list_count,
+            })
+            .collect();
         assert_eq!(days.len(), 1);
-        assert_eq!(days[0].start_ms, anchor - 86_400_000);
+        assert_eq!(days[0].start_ms, 1_763_289_600_000);
         assert_eq!(days[0].timer_time_seconds, 120);
     }
 

@@ -277,6 +277,18 @@ fn local_hour(ms: i64) -> u32 {
         .unwrap_or(12)
 }
 
+/// Local midnight of an instant, matching how `daily_totals.day_ms` is stored.
+fn local_day_ms(ms: i64) -> i64 {
+    use chrono::TimeZone;
+    let Some(time) = chrono::Local.timestamp_millis_opt(ms).single() else { return 0 };
+    let Some(midnight) = time.date_naive().and_hms_opt(0, 0, 0) else { return 0 };
+    midnight
+        .and_local_timezone(chrono::Local)
+        .earliest()
+        .map(|day| day.timestamp_millis())
+        .unwrap_or(0)
+}
+
 /// Re-reads imported block timestamps after the local-time correction.
 ///
 /// Earlier builds treated gogh's stored wall-clock ticks as UTC, which placed every
@@ -800,6 +812,132 @@ impl Ledger {
             params![project_id, block_id, self.fallback_project_id],
         ))?;
         Ok(changed > 0)
+    }
+
+    /// Fills unnamed imported blocks from gogh's own per-day timer statistics.
+    ///
+    /// gogh's activity log omits the timer name for some sessions — for example inside
+    /// multiplayer rooms — but the statistics cache still accumulates per-preset seconds
+    /// for every day. Reconcile the two ledgers:
+    ///
+    /// 1. *Single unaccounted preset*: sum the durations of the day's already-named
+    ///    sessions per preset; whatever seconds remain on a preset belong to the unnamed
+    ///    sessions. When exactly one named preset has seconds left over, every unnamed
+    ///    session of that day used it.
+    /// 2. *Duration match*: with several presets left over, an unnamed session whose
+    ///    duration matches exactly one preset's remaining seconds (±120 s of rounding)
+    ///    claims that preset, which is then deducted from the pool.
+    ///
+    /// Only gogh-recorded data is consulted, and only `source_name IS NULL` blocks are
+    /// touched, so a name or project chosen by hand is never overwritten.
+    pub fn recover_names_from_daily_totals(&mut self) -> LedgerResult<usize> {
+        use std::collections::BTreeMap;
+        let rows: Vec<(i64, i64, i64, String)> = {
+            let mut statement = db(self.connection.prepare(
+                "SELECT id, start_ms, end_ms, COALESCE(source_name, '') FROM blocks
+                 WHERE is_imported = 1 ORDER BY start_ms, id",
+            ))?;
+            let rows = db(statement.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            }))?;
+            db(rows.collect())?
+        };
+
+        // Per local day: named seconds per preset, and the unnamed blocks.
+        let mut named: BTreeMap<i64, BTreeMap<String, i64>> = BTreeMap::new();
+        let mut unnamed: BTreeMap<i64, Vec<(i64, i64)>> = BTreeMap::new();
+        for (id, start_ms, end_ms, source_name) in rows {
+            let day = local_day_ms(start_ms);
+            let minutes = ((end_ms - start_ms) / 60_000).max(1);
+            if classifier::timer_name(Some(&source_name)).is_some() {
+                *named.entry(day).or_default().entry(source_name).or_insert(0) += minutes * 60;
+            } else if end_ms > start_ms {
+                unnamed.entry(day).or_default().push((id, minutes));
+            }
+        }
+
+        let projects = self.classifier_projects()?;
+        let mut recovered = 0;
+        for (day, blocks) in unnamed {
+            let entries: Vec<(String, i64)> = {
+                let mut statement = db(self.connection.prepare(
+                    "SELECT preset, seconds FROM daily_totals WHERE day_ms = ?1",
+                ))?;
+                let rows = db(statement.query_map([day], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                }))?;
+                db(rows.collect())?
+            };
+            // Real preset names only: the literal "untitled" is gogh's no-name marker.
+            let mut pool: BTreeMap<String, i64> = entries
+                .into_iter()
+                .filter(|(preset, _)| classifier::timer_name(Some(preset)).is_some())
+                .collect();
+            if pool.is_empty() {
+                continue;
+            }
+            // Subtract what the day's named sessions already account for.
+            if let Some(spent) = named.get(&day) {
+                for (preset, seconds) in spent {
+                    if let Some(remaining) = pool.get_mut(preset) {
+                        *remaining = (*remaining - *seconds).max(0);
+                    }
+                }
+            }
+            pool.retain(|_, seconds| *seconds > 0);
+            if pool.is_empty() {
+                continue;
+            }
+
+            let mut plan: Vec<(i64, String)> = Vec::new();
+            if pool.len() == 1 {
+                let preset = pool.keys().next().unwrap().clone();
+                for (id, _) in blocks {
+                    plan.push((id, preset.clone()));
+                }
+            } else if pool.len() == blocks.len() {
+                // One-to-one by exact duration; ambiguous seconds skip the whole day.
+                let mut available: Vec<(String, i64)> = pool.into_iter().collect();
+                let mut matched = true;
+                for (id, minutes) in &blocks {
+                    let want = minutes * 60;
+                    let hits: Vec<usize> = available
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, seconds))| (*seconds - want).abs() <= 120)
+                        .map(|(index, _)| index)
+                        .collect();
+                    if hits.len() != 1 {
+                        matched = false;
+                        break;
+                    }
+                    let taken = available.remove(hits[0]);
+                    plan.push((*id, taken.0));
+                }
+                if !matched {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+
+            for (id, preset) in plan {
+                let filled = db(self.connection.execute(
+                    "UPDATE blocks SET source_name = ?1 WHERE id = ?2 AND source_name IS NULL",
+                    params![preset, id],
+                ))?;
+                if filled == 0 {
+                    continue;
+                }
+                recovered += 1;
+                let project = classifier::remembered(&self.connection, &preset)
+                    .or_else(|| classifier::keyword_match(&preset, &projects));
+                if let Some(project) = project {
+                    self.refile_imported_block(id, project)?;
+                }
+            }
+        }
+        Ok(recovered)
     }
 
     pub fn import_session(&mut self, session: &Session<'_>, suggestion: Option<i64>) -> LedgerResult<Option<Block>> {
@@ -1431,6 +1569,97 @@ mod tests {
         // Duplicate keys collapse.
         assert!(!ledger.save_gogh_keys(&["three".into(), "three".into()]).unwrap());
         assert_eq!(ledger.gogh_keys(), vec!["three".to_string()]);
+    }
+
+    #[test]
+    fn unnamed_sessions_recover_names_from_daily_totals() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let day = 1_763_289_600_000i64;
+        let morning = day + 9 * 60 * MINUTE_MS;
+        ledger.import_session(&Session {
+            key: "g:1", start_ms: morning, end_ms: morning + 25 * MINUTE_MS,
+            label: SourceLabel { name: None, color: None },
+        }, None).unwrap();
+        // The statistics ledger counts 25 minutes of 数学 that day; the activity log
+        // recorded no name (as in multiplayer rooms).
+        ledger.save_daily_total(local_day_ms(morning), "数学", 1500).unwrap();
+        let recovered = ledger.recover_names_from_daily_totals().unwrap();
+        assert_eq!(recovered, 1);
+        let snap = ledger.snapshot().unwrap();
+        assert_eq!(snap.blocks[0].source_name.as_deref(), Some("数学"));
+        // 数学 anchors the seeded 数学学习 project, so the fallback block refiles.
+        assert_eq!(snap.blocks[0].project_id, Some(1));
+        // The reconciliation is idempotent: nothing is left to recover.
+        assert_eq!(ledger.recover_names_from_daily_totals().unwrap(), 0);
+    }
+
+    #[test]
+    fn multiplayer_room_sessions_recover_via_delta_reconciliation() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let day = 1_763_289_600_000i64;
+        let morning = day + 9 * 60 * MINUTE_MS;
+        let afternoon = day + 14 * 60 * MINUTE_MS;
+        // Solo morning session logged with its preset; the afternoon room session is
+        // the one gogh recorded without a name.
+        ledger.import_session(&Session {
+            key: "g:1", start_ms: morning, end_ms: morning + 25 * MINUTE_MS,
+            label: SourceLabel { name: Some("数学"), color: None },
+        }, None).unwrap();
+        ledger.import_session(&Session {
+            key: "g:2", start_ms: afternoon, end_ms: afternoon + 50 * MINUTE_MS,
+            label: SourceLabel { name: None, color: None },
+        }, None).unwrap();
+        ledger.save_daily_total(local_day_ms(morning), "数学", 1500).unwrap();
+        ledger.save_daily_total(local_day_ms(morning), "科研", 3000).unwrap();
+        let recovered = ledger.recover_names_from_daily_totals().unwrap();
+        assert_eq!(recovered, 1, "数学 is fully spent by the named session, so only 科研 remains");
+        let snap = ledger.snapshot().unwrap();
+        let room = snap.blocks.iter().find(|block| block.start_ms == afternoon).unwrap();
+        assert_eq!(room.source_name.as_deref(), Some("科研"));
+        // 科研 is not a keyword of any seeded project, so the project stays on the
+        // fallback rather than being guessed.
+        assert_eq!(room.project_id, Some(snap.fallback_project_id));
+    }
+
+    #[test]
+    fn room_sessions_match_entries_one_to_one_by_duration() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let day = 1_763_289_600_000i64;
+        let morning = day + 9 * 60 * MINUTE_MS;
+        let afternoon = day + 14 * 60 * MINUTE_MS;
+        for (key, start, minutes) in [("g:1", morning, 25), ("g:2", afternoon, 50)] {
+            ledger.import_session(&Session {
+                key, start_ms: start, end_ms: start + minutes * MINUTE_MS,
+                label: SourceLabel { name: None, color: None },
+            }, None).unwrap();
+        }
+        ledger.save_daily_total(local_day_ms(morning), "数学", 1500).unwrap();
+        ledger.save_daily_total(local_day_ms(morning), "科研", 3000).unwrap();
+        let recovered = ledger.recover_names_from_daily_totals().unwrap();
+        assert_eq!(recovered, 2);
+        let snap = ledger.snapshot().unwrap();
+        let by_start = |start: i64| snap.blocks.iter().find(|block| block.start_ms == start).unwrap();
+        assert_eq!(by_start(morning).source_name.as_deref(), Some("数学"));
+        assert_eq!(by_start(afternoon).source_name.as_deref(), Some("科研"));
+    }
+
+    #[test]
+    fn ambiguous_statistics_never_invent_a_name() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let day = 1_763_289_600_000i64;
+        let morning = day + 9 * 60 * MINUTE_MS;
+        ledger.import_session(&Session {
+            key: "g:1", start_ms: morning, end_ms: morning + 25 * MINUTE_MS,
+            label: SourceLabel { name: None, color: None },
+        }, None).unwrap();
+        // Two presets each claiming the same 25 minutes: the ledger cannot tell them
+        // apart, so nothing is filled.
+        ledger.save_daily_total(local_day_ms(morning), "数学", 1500).unwrap();
+        ledger.save_daily_total(local_day_ms(morning), "科研", 1500).unwrap();
+        let recovered = ledger.recover_names_from_daily_totals().unwrap();
+        assert_eq!(recovered, 0);
+        let snap = ledger.snapshot().unwrap();
+        assert_eq!(snap.blocks[0].source_name, None);
     }
 
     #[test]

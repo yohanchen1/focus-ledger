@@ -140,13 +140,19 @@ impl Desktop {
                 report.latest_insert = report.latest_insert.max(Some((source.end_ms, block.id)));
             }
         }
-        let ledger = self.ledger()?;
+        let mut ledger = self.ledger()?;
         for entry in entries {
             if ledger.save_daily_total(entry.day_ms, &entry.preset, entry.seconds)? {
                 report.daily_totals += 1;
             }
         }
         if ledger.save_gogh_presets(presets)? {
+            report.updated = true;
+        }
+        // The activity log omits timer names for some sessions (multiplayer rooms), but
+        // the statistics cache still counts per-preset seconds per day — reconcile the
+        // two ledgers to name what gogh's log left unnamed.
+        if ledger.recover_names_from_daily_totals()? > 0 {
             report.updated = true;
         }
         Ok(report)
