@@ -8,7 +8,7 @@
  * layer update and no reflow at all.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { clock, dayKey, localDay, minutesBetween, type Block, type Project } from './ledger'
+import { clock, dayKey, localDay, MINUTE, nextDay, type Block, type Project } from './ledger'
 
 /** Pixels per minute. 0.9 keeps a 24h day inside a 1296px column. */
 const PX_PER_MINUTE = 0.9
@@ -34,10 +34,23 @@ interface TimeGridProps {
   snapMinutes: number
   onOpenBlock: (block: Block, anchor: HTMLElement) => void
   onCreate: (startMs: number, endMs: number, anchor: HTMLElement) => void
-  onMove: (block: Block, startMs: number, endMs: number) => void
+  onMove: (block: Block, startMs: number, endMs: number) => Promise<void>
   /** Resolves the display title for a block; kept out of the grid so it stays generic. */
   describe: (block: Block) => { title: string; color: string; unnamed: boolean }
 }
+
+type Point = { x: number; y: number }
+type GestureAction = { mode: 'create' } | { mode: 'move' | 'start' | 'end'; block: Block; anchor: HTMLElement }
+type GridGesture = {
+  action: GestureAction
+  pointerId: number
+  dayIndex: number
+  origin: Point
+  originYInGrid: number
+  point: Point
+  active: boolean
+}
+type GridPreview = { dayIndex: number; blockId: number | null; startMs: number; endMs: number }
 
 /** Expands `#abc`/`#aabbcc` to an rgb triple, or falls back to the neutral tone. */
 function rgbOf(hex: string): [number, number, number] {
@@ -127,29 +140,15 @@ function layoutOverlaps(events: GridEvent[]) {
 
 export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onMove, describe }: TimeGridProps) {
   const scroller = useRef<HTMLDivElement>(null)
-  const [creating, setCreating] = useState<{ dayIndex: number; originMs: number; currentMs: number } | null>(null)
+  const columns = useRef<HTMLDivElement>(null)
+  const gesture = useRef<GridGesture | null>(null)
+  const saving = useRef(false)
+  const [preview, setPreview] = useState<GridPreview | null>(null)
   const [visibleHours, setVisibleHours] = useState({ from: 6, to: 22 })
-  /**
-   * Live drag state, kept in a ref as well as React state.
-   *
-   * The pointer handlers must see the newest position, and a `useEffect` that depends on
-   * the drag state re-registers `pointermove`/`pointerup` on every frame — each re-run
-   * closes over a stale `dragging`, so the block lagged behind the cursor and the commit
-   * on release used a stale interval. The ref is the source of truth; the state only
-   * exists so the block re-renders at its new position.
-   */
-  const drag = useRef<{
-    block: Block
-    mode: 'move' | 'start' | 'end'
-    originY: number
-    originX: number
-    startMs: number
-    endMs: number
-    moved: boolean
-  } | null>(null)
-  const [dragView, setDragView] = useState<{ block: Block; startMs: number; endMs: number } | null>(null)
 
   const dayStarts = useMemo(() => days.map((day) => localDay(day).getTime()), [days])
+  const periodKey = `${dayStarts[0]}:${days.length}`
+  const step = snapMinutes * MINUTE
 
   const events = useMemo(() => {
     const list: GridEvent[] = []
@@ -188,8 +187,7 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
   useEffect(() => {
     const element = scroller.current
     if (!element) return
-    const signature = `${dayKey(days[0])}:${days.length}`
-    if (scrolledFor.current === signature) return
+    if (scrolledFor.current === periodKey) return
     const inView = events.filter((event) => dayStarts.includes(localDay(new Date(event.block.startMs)).getTime()))
     const isToday = days.length === 1 && dayKey(days[0]) === dayKey(new Date())
     const targetMs = isToday
@@ -216,12 +214,13 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     let tries = 0
     let timer = 0
     const apply = () => {
+      if (scrolledFor.current === periodKey) return
       if (element.scrollHeight > element.clientHeight) element.scrollTop = wanted
       tries += 1
       if (tries < 6) {
         timer = window.setTimeout(apply, 80)
       } else {
-        scrolledFor.current = signature
+        scrolledFor.current = periodKey
       }
     }
     const frame = window.requestAnimationFrame(apply)
@@ -229,103 +228,144 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
       window.cancelAnimationFrame(frame)
       window.clearTimeout(timer)
     }
-  }, [days, dayStarts, events])
+  }, [days, dayStarts, events, periodKey])
 
-  /** Converts a pointer position into a snapped local minute on the given day. */
-  const minuteAt = useCallback((clientY: number, dayIndex: number, rect: DOMRect) => {
-    const raw = (clientY - rect.top) / PX_PER_MINUTE
-    const snapped = Math.round(raw / snapMinutes) * snapMinutes
-    return dayStarts[dayIndex] + Math.max(0, Math.min(DAY_MINUTES, snapped)) * 60_000
-  }, [dayStarts, snapMinutes])
-
-  /** Registers the create-by-drag listeners once, so the selection tracks the cursor. */
-  const beginCreate = useCallback((dayIndex: number, originMs: number, clientY: number) => {
-    setCreating({ dayIndex, originMs, currentMs: originMs })
-    const move = (event: PointerEvent) => {
-      const element = scroller.current
-      if (!element) return
-      const column = element.querySelectorAll<HTMLElement>('.grid-column')[dayIndex]
-      const rect = (column ?? element).getBoundingClientRect()
-      const currentMs = minuteAt(event.clientY, dayIndex, rect)
-      setCreating((current) => (current ? { ...current, currentMs } : null))
-    }
-    const finish = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', finish)
-      window.removeEventListener('pointercancel', finish)
-      setCreating((final) => {
-        if (final) {
-          const startMs = Math.min(final.originMs, final.currentMs)
-          const endMs = Math.max(final.originMs, final.currentMs)
-          const target = scroller.current
-          if (target) onCreate(startMs, Math.max(endMs, startMs + snapMinutes * 60_000), target)
-        }
-        return null
-      })
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', finish)
-    window.addEventListener('pointercancel', finish)
-  }, [minuteAt, onCreate, snapMinutes])
-
-  /** Applies a pointer position to the live drag, snapping to the grid. */
-  const applyDrag = useCallback((clientX: number, clientY: number) => {
-    const current = drag.current
+  const releaseGesture = useCallback(() => {
+    const current = gesture.current
+    if (!current) return
+    gesture.current = null
     const element = scroller.current
-    if (!current || !element) return
-    const rect = element.getBoundingClientRect()
-    const deltaMinutes = Math.round(((clientY - current.originY) / PX_PER_MINUTE) / snapMinutes) * snapMinutes
-    // Day columns are the scroller's width minus the time axis; measure the real column
-    // pitch from the rendered columns so a drag lands in the column under the cursor.
-    const column = element.querySelector<HTMLElement>('.grid-column')
-    const pitch = column?.getBoundingClientRect().width || rect.width / days.length
-    const deltaDays = Math.round((clientX - current.originX) / pitch)
-    const dayShift = deltaDays * 86_400_000
-    let startMs = current.startMs
-    let endMs = current.endMs
-    if (current.mode === 'move') {
-      startMs += deltaMinutes * 60_000 + dayShift
-      endMs += deltaMinutes * 60_000 + dayShift
-    } else if (current.mode === 'end') {
-      endMs = Math.max(startMs + snapMinutes * 60_000, endMs + deltaMinutes * 60_000)
-    } else {
-      startMs = Math.min(endMs - snapMinutes * 60_000, startMs + deltaMinutes * 60_000)
-    }
-    current.startMs = startMs
-    current.endMs = endMs
-    current.moved = true
-    setDragView({ block: current.block, startMs, endMs })
-  }, [days.length, snapMinutes])
+    if (element?.hasPointerCapture(current.pointerId)) element.releasePointerCapture(current.pointerId)
+  }, [])
 
-  /** Registers the drag listeners once per drag, reading the ref for live values. */
-  const beginDrag = useCallback((block: Block, mode: 'move' | 'start' | 'end', clientX: number, clientY: number) => {
-    drag.current = {
-      block, mode, originY: clientY, originX: clientX,
-      startMs: block.startMs, endMs: block.endMs, moved: false,
-    }
-    setDragView({ block, startMs: block.startMs, endMs: block.endMs })
-    const move = (event: PointerEvent) => applyDrag(event.clientX, event.clientY)
-    const finish = () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', finish)
-      window.removeEventListener('pointercancel', finish)
-      const final = drag.current
-      drag.current = null
-      setDragView(null)
-      if (final?.moved && (final.startMs !== final.block.startMs || final.endMs !== final.block.endMs)) {
-        onMove(final.block, final.startMs, final.endMs)
-      }
-    }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', finish)
-    window.addEventListener('pointercancel', finish)
-  }, [applyDrag, onMove])
+  const cancelGesture = useCallback(() => {
+    if (!gesture.current) return
+    releaseGesture()
+    setPreview(null)
+  }, [releaseGesture])
 
-  function startDrag(event: ReactPointerEvent, block: Block, mode: 'move' | 'start' | 'end') {
-    event.stopPropagation()
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') cancelGesture()
+    }
+    window.addEventListener('blur', cancelGesture)
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('blur', cancelGesture)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [cancelGesture])
+
+  useEffect(() => cancelGesture(), [periodKey, step, cancelGesture])
+
+  function startGesture(event: ReactPointerEvent, dayIndex: number, action: GestureAction) {
+    if (event.button !== 0 || !event.isPrimary || gesture.current || saving.current) return
+    const grid = columns.current
+    const element = scroller.current
+    if (!grid || !element) return
     event.preventDefault()
-    ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
-    beginDrag(block, mode, event.clientX, event.clientY)
+    element.setPointerCapture(event.pointerId)
+    const point = { x: event.clientX, y: event.clientY }
+    gesture.current = {
+      action, pointerId: event.pointerId, dayIndex, origin: point,
+      originYInGrid: point.y - grid.getBoundingClientRect().top,
+      point, active: false,
+    }
+    scrolledFor.current = periodKey
+  }
+
+  function previewAt(current: GridGesture): GridPreview | null {
+    const grid = columns.current?.getBoundingClientRect()
+    const viewport = scroller.current?.getBoundingClientRect()
+    const { x, y } = current.point
+    if (!grid || !viewport || x < grid.left || x >= grid.right || y < viewport.top || y >= viewport.bottom) return null
+
+    const { action, originYInGrid } = current
+    const dayIndex = action.mode === 'move'
+      ? Math.floor((x - grid.left) / grid.width * days.length)
+      : current.dayIndex
+    const dayStart = dayStarts[dayIndex]
+    const dayEnd = Math.min(nextDay(days[dayIndex]).getTime(), dayStart + DAY_MINUTES * MINUTE)
+    const snap = (pixels: number) => Math.round(pixels / (PX_PER_MINUTE * snapMinutes)) * step
+    const yInGrid = y - grid.top
+
+    if (action.mode === 'create') {
+      const start = Math.max(dayStart, Math.min(dayEnd - step, dayStart + snap(originYInGrid)))
+      const end = Math.max(dayStart, Math.min(dayEnd, dayStart + snap(yInGrid)))
+      const startMs = Math.min(start, end)
+      return { dayIndex, blockId: null, startMs, endMs: Math.max(start, end, startMs + step) }
+    }
+
+    // Recompute from the block at pointer-down, using the current grid origin to include scrolling.
+    const block = action.block
+    const delta = snap(yInGrid - originYInGrid)
+    const duration = block.endMs - block.startMs
+    const minimum = Math.min(step, duration)
+    let { startMs, endMs } = block
+    if (action.mode === 'move') {
+      const target = startMs + delta + dayStart - dayStarts[current.dayIndex]
+      startMs = Math.max(dayStart, Math.min(dayEnd - MINUTE, target))
+      endMs = startMs + duration
+    } else if (action.mode === 'start' && delta !== 0) {
+      startMs = Math.max(dayStart, Math.min(dayEnd - MINUTE, endMs - minimum, startMs + delta))
+    } else if (action.mode === 'end' && delta !== 0) {
+      endMs = Math.max(startMs + minimum, Math.min(Math.max(dayEnd, endMs), endMs + delta))
+    }
+    return { dayIndex, blockId: block.id, startMs, endMs }
+  }
+
+  function updatePreview(current: GridGesture) {
+    const next = previewAt(current)
+    setPreview((previous) => previous?.dayIndex === next?.dayIndex && previous?.blockId === next?.blockId
+      && previous?.startMs === next?.startMs && previous?.endMs === next?.endMs ? previous : next)
+  }
+
+  function trackPointer(current: GridGesture, event: ReactPointerEvent) {
+    current.point = { x: event.clientX, y: event.clientY }
+    const threshold = Math.min(3, snapMinutes * PX_PER_MINUTE)
+    if (Math.hypot(current.point.x - current.origin.x, current.point.y - current.origin.y) >= threshold) {
+      current.active = true
+    }
+  }
+
+  function pointerMove(event: ReactPointerEvent) {
+    const current = gesture.current
+    if (current?.pointerId !== event.pointerId) return
+    trackPointer(current, event)
+    if (current.active) updatePreview(current)
+  }
+
+  function pointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    const current = gesture.current
+    if (current?.pointerId !== event.pointerId || event.button !== 0) return
+    trackPointer(current, event)
+    const final = previewAt(current)
+    const { action } = current
+    releaseGesture()
+
+    if (final && action.mode !== 'create' && current.active
+      && (action.block.startMs !== final.startMs || action.block.endMs !== final.endMs)) {
+      // The preview stays in place while the ledger saves and refreshes the block.
+      saving.current = true
+      setPreview(final)
+      const finish = () => {
+        saving.current = false
+        setPreview(null)
+      }
+      void onMove(action.block, final.startMs, final.endMs).then(finish, finish)
+      return
+    }
+
+    setPreview(null)
+    if (action.mode === 'create') {
+      if (final) onCreate(final.startMs, final.endMs, event.currentTarget)
+    } else if (!current.active && final) {
+      onOpenBlock(action.block, action.anchor)
+    }
+  }
+
+  function pointerCancel(event: ReactPointerEvent) {
+    if (gesture.current?.pointerId === event.pointerId) cancelGesture()
   }
 
   const hours: number[] = []
@@ -333,8 +373,20 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     hours.push(hour)
   }
 
+  const selection = preview?.blockId === null ? preview : null
   return (
-    <div className="grid-scroller" ref={scroller}>
+    <div
+      className="grid-scroller"
+      ref={scroller}
+      onPointerMove={pointerMove}
+      onPointerUp={pointerUp}
+      onPointerCancel={pointerCancel}
+      onLostPointerCapture={pointerCancel}
+      onScroll={() => {
+        const current = gesture.current
+        if (current?.active) updatePreview(current)
+      }}
+    >
       <div className="grid-canvas" style={{ height: GRID_HEIGHT }}>
         <div className="grid-axis" aria-hidden="true">
           {hours.map((hour) => (
@@ -343,29 +395,23 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
             </span>
           ))}
         </div>
-        <div className="grid-columns" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}>
+        <div ref={columns} className="grid-columns" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}>
           {days.map((day, dayIndex) => (
             <div
               key={dayKey(day)}
               className="grid-column"
               data-date={dayKey(day)}
-              onPointerDown={(event) => {
-                if (event.button !== 0) return
-                if (drag.current) return
-                const rect = event.currentTarget.getBoundingClientRect()
-                const origin = minuteAt(event.clientY, dayIndex, rect)
-                beginCreate(dayIndex, origin, event.clientY)
-              }}
+              onPointerDown={(event) => startGesture(event, dayIndex, { mode: 'create' })}
             >
               {hours.map((hour) => (
                 <div key={hour} className="grid-line" style={{ transform: `translate3d(0, ${hour * HOUR_HEIGHT}px, 0)` }} />
               ))}
-              {creating?.dayIndex === dayIndex && (
+              {selection?.dayIndex === dayIndex && (
                 <div
                   className="grid-selection"
                   style={{
-                    transform: `translate3d(0, ${(Math.min(creating.originMs, creating.currentMs) - dayStarts[dayIndex]) / 60_000 * PX_PER_MINUTE}px, 0)`,
-                    height: Math.max(snapMinutes, minutesBetween(Math.min(creating.originMs, creating.currentMs), Math.max(creating.originMs, creating.currentMs))) * PX_PER_MINUTE,
+                    transform: `translate3d(0, ${(selection.startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE}px, 0)`,
+                    height: (selection.endMs - selection.startMs) / MINUTE * PX_PER_MINUTE,
                   }}
                 />
               )}
@@ -375,11 +421,11 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
             const entry = layout.get(event.block.id)
             const column = entry?.column ?? 0
             const total = entry?.total ?? 1
-            const active = dragView?.block.id === event.block.id
-            const startMs = active ? dragView.startMs : event.block.startMs
-            const endMs = active ? dragView.endMs : event.block.endMs
-            const dayIndex = Math.max(0, dayStarts.indexOf(localDay(new Date(startMs)).getTime()))
-            const top = (startMs - dayStarts[dayIndex]) / 60_000 * PX_PER_MINUTE
+            const active = preview?.blockId === event.block.id
+            const startMs = active ? preview.startMs : event.block.startMs
+            const endMs = active ? preview.endMs : event.block.endMs
+            const dayIndex = active ? preview.dayIndex : dayStarts.indexOf(localDay(new Date(startMs)).getTime())
+            const top = (startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE
             // Keep the block proportional. A tall minimum made several one-minute
             // sessions in the same half hour overlap each other, so the floor is small;
             // the name still shows on a label that overflows the sliver, and the
@@ -415,12 +461,15 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                   ['--event-tint-hover' as string]: palette.tintHover,
                   ['--event-border-hover' as string]: palette.borderHover,
                 } as CSSProperties}
-                onPointerDown={(pointerEvent) => startDrag(pointerEvent, event.block, 'move')}
+                onPointerDown={(pointerEvent) => {
+                  const target = pointerEvent.target
+                  const edge = target instanceof HTMLElement ? target.dataset.resize : undefined
+                  const mode = edge === 'start' || edge === 'end' ? edge : 'move'
+                  startGesture(pointerEvent, dayIndex, { mode, block: event.block, anchor: pointerEvent.currentTarget })
+                }}
                 onClick={(clickEvent) => {
-                  clickEvent.stopPropagation()
-                  // A drag that actually moved must not also open the editor.
-                  if (drag.current?.moved) return
-                  onOpenBlock(event.block, clickEvent.currentTarget as HTMLElement)
+                  // Pointer clicks are handled on release. Assistive technology can invoke a click directly.
+                  if (clickEvent.detail === 0) onOpenBlock(event.block, clickEvent.currentTarget)
                 }}
                 onKeyDown={(keyEvent) => {
                   if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
@@ -432,14 +481,8 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                 <span className="grid-event-time">{clock(startMs)}–{clock(endMs)}</span>
                 <strong>{event.title}</strong>
                 {event.note && <span className="grid-event-note">{event.note}</span>}
-                <span
-                  className="grid-resizer grid-resizer-start"
-                  onPointerDown={(pointerEvent) => startDrag(pointerEvent, event.block, 'start')}
-                />
-                <span
-                  className="grid-resizer grid-resizer-end"
-                  onPointerDown={(pointerEvent) => startDrag(pointerEvent, event.block, 'end')}
-                />
+                <span className="grid-resizer grid-resizer-start" data-resize="start" />
+                <span className="grid-resizer grid-resizer-end" data-resize="end" />
               </div>
             )
           })}

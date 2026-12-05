@@ -46,7 +46,7 @@ A local-first focus calendar & tray companion for **gogh (Focus with Your Avatar
 **Updates**: Settings → 检查更新 finds the newest release and installs it in place.
 
 
-Grab the installer from [Releases](https://github.com/yohanchen1/focus-ledger/releases), or build from source:
+Grab the installer from [Releases](https://github.com/yohanchen1/focus-ledger/releases) and choose an install folder. Focus Ledger remembers that folder for future reinstalls and updates in a per-user file, without registry entries; a clean install defaults to `%LOCALAPPDATA%\FocusLedger`. Updating from an older build may ask for the folder once. You can also build from source:
 
 ```powershell
 pnpm install --frozen-lockfile

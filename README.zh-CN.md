@@ -46,7 +46,7 @@
 **自动更新**：设置 → 检查更新 一键升级到最新版本。
 
 
-从 [Releases](https://github.com/yohanchen1/focus-ledger/releases) 下载 `Focus.Ledger_x.y.z_x64-setup.exe`，双击安装（per-user，无需管理员）。
+从 [Releases](https://github.com/yohanchen1/focus-ledger/releases) 下载 `FocusLedger_x.y.z_x64-setup.exe`，安装时可选目录；所选路径会记在用户目录文件中，供以后重装和自动更新使用，不写注册表。首次安装默认 `%LOCALAPPDATA%\FocusLedger`；从旧版第一次自动更新时会让你确认一次安装目录。
 
 从源码构建：
 

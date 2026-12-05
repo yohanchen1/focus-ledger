@@ -1,7 +1,8 @@
 # 发布流程 / Release process
 
-Focus Ledger 用 Tauri 官方更新器：客户端在 **设置 → 检查更新** 里向 GitHub Releases 拉取
-`latest.json`，发现新版本就下载、验签、安装并重启。
+Focus Ledger uses Tauri's updater: **设置 → 检查更新** reads `latest.json` from GitHub Releases, then downloads, verifies, installs, and restarts the app.
+
+The NSIS installer shows a directory picker. A clean install defaults to `%LOCALAPPDATA%\FocusLedger`; after the user chooses a folder, it is remembered in `%LOCALAPPDATA%\FocusLedgerInstaller\install.ini` for reinstalls and passive updates. No install, uninstall, or folder-memory entries are written to the registry. When a pre-marker version updates for the first time, the passive installer shows the directory picker once (it cannot read that old version's registry-stored folder); after the selection, later updates stay silent and reuse the INI path.
 
 ## 一次性准备（已完成）
 
@@ -24,7 +25,7 @@ node scripts/update-manifest.mjs --notes "本次更新说明"
 # 4. 打标签并发布（安装包 + 清单都要传）
 git tag v0.2.0 && git push origin v0.2.0
 gh release create v0.2.0 \
-  "src-tauri/target/release/bundle/nsis/Focus Ledger_0.2.0_x64-setup.exe#Focus.Ledger_0.2.0_x64-setup.exe" \
+  "src-tauri/target/release/bundle/nsis/FocusLedger_0.2.0_x64-setup.exe" \
   temp/latest.json --title "Focus Ledger v0.2.0" --notes "更新说明"
 ```
 

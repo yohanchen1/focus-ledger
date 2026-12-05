@@ -58,27 +58,25 @@ mod updater_tests {
     /// updater plugin uses, so a signing mismatch is caught before it ships.
     #[test]
     fn signed_installer_verifies_against_its_signature() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("Tauri config parses");
+        let version = config["version"].as_str().expect("application version");
         let bundle = std::path::Path::new("target/release/bundle/nsis");
-        let Ok(dir) = std::fs::read_dir(bundle) else { return };
-        let mut installer = None;
-        let mut signature = None;
-        for entry in dir.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with("_x64-setup.exe") { installer = Some(entry.path()); }
-            if name.ends_with("_x64-setup.exe.sig") { signature = Some(entry.path()); }
-        }
-        let (Some(installer), Some(signature)) = (installer, signature) else {
-            println!("no signed bundle present; skipping");
+        let installer_name = format!("FocusLedger_{version}_x64-setup.exe");
+        let installer = bundle.join(&installer_name);
+        let signature = bundle.join(format!("{installer_name}.sig"));
+        if !installer.is_file() || !signature.is_file() {
+            println!("signed bundle {installer_name} is not present; skipping");
             return;
-        };
+        }
         let bytes = std::fs::read(&installer).unwrap();
         let sig_text = std::fs::read_to_string(&signature).unwrap();
         let sig_decoded = String::from_utf8(
             base64_decode(&sig_text).expect("signature is base64"),
         ).expect("signature decodes to text");
-        let pub_raw = std::fs::read_to_string(
-            std::path::Path::new(r"C:\Users\16605\.tauri\focus-ledger-updater.key.pub")
-        ).expect("public key");
+        // The public key is intentionally read from the public Tauri config instead of
+        // a maintainer-specific path, so this check is portable and exposes no local data.
+        let pub_raw = config["plugins"]["updater"]["pubkey"].as_str().expect("updater public key");
         let pub_decoded = String::from_utf8(
             base64_decode(pub_raw.trim()).expect("pubkey is base64"),
         ).expect("pubkey decodes to text");

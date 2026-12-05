@@ -371,14 +371,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[test]
     fn days_come_from_the_records_own_keydate() {
         // Records no longer need an anchor: each carries the day it belongs to, and
         // zero-activity days are dropped while days with time are kept as-is.
         let entries = vec![
-            DailyEntry { index: 0, day_ms: 1_763_280_000_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
-            DailyEntry { index: 1, day_ms: 1_763_289_600_000, play_time_seconds: 60, timer_time_seconds: 120, timer_list_count: 1, timers: vec![] },
-            DailyEntry { index: 2, day_ms: 1_763_298_240_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
+            DailyEntry { day_ms: 1_763_280_000_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
+            DailyEntry { day_ms: 1_763_289_600_000, play_time_seconds: 60, timer_time_seconds: 120, timer_list_count: 1, timers: vec![] },
+            DailyEntry { day_ms: 1_763_298_240_000, play_time_seconds: 0, timer_time_seconds: 0, timer_list_count: 0, timers: vec![] },
         ];
         let days: Vec<FocusDay> = entries
             .iter()

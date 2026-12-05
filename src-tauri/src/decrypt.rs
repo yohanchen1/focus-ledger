@@ -366,8 +366,6 @@ pub fn parse_preset_names(plaintext: &[u8]) -> Vec<String> {
 /// A decrypted daily focus entry from `FocusStatisticsCacheData.bin`.
 #[derive(Debug, Clone)]
 pub struct DailyEntry {
-    /// Position in the record list, for stable ordering.
-    pub index: usize,
     /// Local midnight of the day, taken from the record's own KeyDate.
     pub day_ms: i64,
     pub play_time_seconds: i32,
@@ -442,7 +440,6 @@ pub fn parse_focus_statistics(plaintext: &[u8]) -> Vec<DailyEntry> {
             continue;
         }
         entries.push(DailyEntry {
-            index: entries.len(),
             day_ms: ticks_to_epoch_ms(day_ms as i64),
             play_time_seconds,
             timer_time_seconds,
