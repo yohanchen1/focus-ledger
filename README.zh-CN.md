@@ -2,13 +2,13 @@
 
 # Focus Ledger
 
-**为 gogh 打造的本地专注日历与托盘伴侣**
+为 **gogh (Focus with Your Avatar)** 打造的本地专注日历与托盘伴侣
 
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/yohanchen1/focus-ledger/releases)
-[![Release](https://img.shields.io/github/v/release/yohanchen1/focus-ledger)](https://github.com/yohanchen1/focus-ledger/releases)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)
+[![Release](https://img.shields.io/github/v/release/yohanchen1/focus-ledger)](https://github.com/yohanchen1/focus-ledger/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-success)](./LICENSE)
 
-[English](README.md) · **简体中文** · [下载安装包](https://github.com/yohanchen1/focus-ledger/releases)
+[English](./README.md) · **简体中文** · [下载安装包](https://github.com/yohanchen1/focus-ledger/releases/latest)
 
 </div>
 
@@ -17,63 +17,47 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/week.png" width="49%" />
-  <img src="docs/screenshots/month.png" width="49%" />
+  <img src="docs/screenshots/week.png" alt="周视图" width="49%" />
+  <img src="docs/screenshots/month.png" alt="月视图" width="49%" />
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/models.png" width="100%" />
+  <img src="docs/screenshots/models.png" alt="本地 BGE 与可选 LLM 设置" width="100%" />
 </p>
 
-> 截图使用内置演示数据（`?demo=1`）：一个普通学生的整月日程，项目类型均为通用示例，不含任何真实用户内容。演示壁纸：[wallhaven 6l7d6q](https://wallhaven.cc/w/6l7d6q)，版权归原作者所有，仅作演示用途。
-
----
+> 截图使用内置演示模式（`?demo=1`）中的虚构学生日程。壁纸为 AI 生成的「雨夜窗边的温暖书房」。
 
 ## ✨ 功能
 
-- **📅 自动同步 gogh 专注记录** — 只读解密本地存档，精确专注时段直接落上日历，幂等导入永不重复。
-- **🏷️ 计时器名原样保留** — 正确解析 gogh 的字符计数前缀，中文预设名（数学 / 科研 / 弦…）不再截断。
-- **🧠 三级本地分类** — 手动学习映射 → 本地 BGE 语义模型（可选）→ 关键词匹配；**未命名就是未命名，绝不强制识别**。
-- **🔌 可选 LLM 引擎** — 任意 OpenAI 兼容接口（DeepSeek / OpenAI / Ollama），一键获取模型列表与余额，分类结果本地记忆。
-- **🗓️ 自绘日历** — 日 / 周 / 月 / 年视图，拖拽移动、拉伸、拆分、合并，5 分钟 / 1 分钟吸附。
-- **🪟 完成悬浮卡** — gogh 计时结束自动弹出右上角卡片，快捷归项目、调时长、写备注。
-- **🌅 本地壁纸毛玻璃** — 自选图片 / GIF，Rust 预烘焙模糊，空闲时零 GPU 滤镜开销。
-- **📋 一键专注日报** — 复制为 Markdown，保留 gogh 计时名，粘贴给任何 AI。
-- **🔒 纯本地** — SQLite 存储，无账号、无云端、无遥测；密钥只在你自己的机器上运行时派生。
+- 📅 **gogh 同步** — 从本机记录导入专注时段，保留已记录的计时器名称，并对重复导入去重。
+- 🧠 **本地归类** — 使用已学习的映射、可选的本地 BGE 模型和关键词，将专注时段归入项目。
+- 🔌 **可选 LLM** — 可接入 OpenAI 兼容接口辅助归类，获取模型列表和服务商提供的账户余额。
+- 🗓️ **日历** — 支持日、周、月和年视图，可拖拽移动、拉伸、拆分和合并时段，支持 1 或 5 分钟吸附。
+- 🪟 **完成卡片** — 查看已完成的时段，调整项目和时长，补充备注。
+- 🌅 **本地壁纸** — 可选本地图片或 GIF，模糊效果提前处理。
+- 📋 **专注日报** — 一键复制 Markdown 日报，包含时段明细、计时器名称和项目汇总。
 
 ## 🚀 快速开始
 
-**自动更新**：设置 → 检查更新 一键升级到最新版本。
+下载 Windows 安装包并选择安装目录。之后可通过 **设置 → 检查更新** 获取新版。[最新发布](https://github.com/yohanchen1/focus-ledger/releases/latest)
 
+适用于 Windows 10 或 11（x64），需安装 Microsoft Edge WebView2 运行时。
 
-从 [Releases](https://github.com/yohanchen1/focus-ledger/releases) 下载 `FocusLedger_x.y.z_x64-setup.exe`，安装时可选目录；所选路径会记在用户目录文件中，供以后重装和自动更新使用，不写注册表。首次安装默认 `%LOCALAPPDATA%\FocusLedger`；从旧版第一次自动更新时会让你确认一次安装目录。
+## 🔒 隐私与联网
 
-从源码构建：
+- Focus Ledger 以只读方式访问本机 gogh 专注记录，自己的日历和项目数据保存在本地 SQLite 中。
+- 日历和统计可离线使用。已下载所需模型后，本地归类也可离线运行。检查更新、下载 BGE 模型和访问已配置的远程 LLM 接口需要联网。
+- 使用远程 LLM 归类时，Focus Ledger 会向你配置的接口发送计时器名称（如有）、开始时间、项目 ID、项目名称和归类规则。
 
-```powershell
-pnpm install --frozen-lockfile
-pnpm tauri build --bundles nsis
-```
+## 🗺️ 开发计划
 
-要求：Node.js ≥ 22、pnpm、Rust MSVC 工具链、WebView2 运行时。
-
-## 🧠 工作原理
-
-- gogh 将专注数据加密保存在本地（AES-128-CBC）。Focus Ledger 在**你的机器上**从 gogh 自身的 `global-metadata.dat` 运行时派生解密密钥，派生结果仅缓存于本地档案（落盘已混淆）。
-- 仓库只包含格式解析与解密算法——无游戏资源、无提取密钥、无破解补丁。
-- 全程只读，绝不修改游戏存档。
-
-## 🗺️ 路线图
-
-- [x] 自动同步与本地分类
-- [x] 双引擎（BGE + LLM）与接口探测
-- [x] 演示数据截图
-- [ ] 更多语言 / 主题
+- [ ] 专注目标和里程碑奖励
+- [ ] 更多语言与主题
 
 ## ⚠️ 免责声明
 
-Focus Ledger 是非官方的开源社区工具，与 ambr, Inc. / gogh Japan 无关联、未获认可或赞助。它只读取你设备上的本地专注数据，不修改任何游戏文件。
+Focus Ledger 是独立开发的非官方社区工具，与 ambr, Inc. 及 gogh Japan 无隶属、认可或赞助关系。它以只读方式访问你设备上的专注统计，绝不修改 gogh 文件。
 
 ## 📄 许可证
 
-[MIT](LICENSE)
+[MIT](./LICENSE)
