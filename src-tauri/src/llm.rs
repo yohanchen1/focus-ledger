@@ -130,6 +130,64 @@ pub fn classify(
     Ok(answer.project_id.filter(|id| projects.iter().any(|project| project.id == *id)))
 }
 
+/// Generic OpenAI-compatible JSON completion helper shared by the classifier and RPG AI copilot.
+pub fn complete_json(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() || model.trim().is_empty() {
+        return Err("请先在设置里填写 LLM 接口地址与模型名。".into());
+    }
+    let local = base.contains("127.0.0.1") || base.contains("localhost") || base.contains("[::1]");
+    if api_key.trim().is_empty() && !local {
+        return Err("LLM 已开启但还没有填 API Key。".into());
+    }
+    let endpoint = if base.ends_with("/chat/completions") {
+        base.to_owned()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let body = serde_json::json!({
+        "model": model.trim(),
+        "temperature": 0.2,
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt },
+        ],
+    });
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(25)))
+        .build()
+        .new_agent();
+    let mut request = agent
+        .post(&endpoint)
+        .header("Content-Type", "application/json");
+    if !api_key.trim().is_empty() {
+        request = request.header("Authorization", &format!("Bearer {}", api_key.trim()));
+    }
+    let response = request
+        .send_json(&body)
+        .map_err(|error| format!("LLM 请求失败：{error}"))?;
+    let text = response
+        .into_body()
+        .read_to_string()
+        .map_err(|error| format!("LLM 响应读取失败：{error}"))?;
+    let completion: Completion =
+        serde_json::from_str(&text).map_err(|_| format!("LLM 返回了无法解析的内容：{}", preview(&text)))?;
+    let content = completion
+        .choices
+        .first()
+        .map(|choice| choice.message.content.trim().to_owned())
+        .ok_or("LLM 没有返回任何候选结果。")?;
+    let json = extract_json(&content).ok_or_else(|| format!("LLM 输出不是 JSON：{}", preview(&content)))?;
+    Ok(json.to_owned())
+}
+
 /// Pulls the first JSON object out of a reply, tolerating fences or stray prose.
 fn extract_json(content: &str) -> Option<&str> {
     let start = content.find('{')?;

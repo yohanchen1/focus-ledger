@@ -4,7 +4,8 @@
   "description": "Local event delivery plus the native file picker used for wallpapers",
   "windows": [
     "main",
-    "quick"
+    "quick",
+    "nudge"
   ],
   "permissions": [
     "core:app:default",

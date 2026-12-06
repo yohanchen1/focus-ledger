@@ -1,9 +1,9 @@
-use std::{path::Path, time::Duration};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
-use crate::{classifier::{self, Project}, decrypt};
+use crate::{classifier::{self, Project}, decrypt, nudge, rpg};
 
 pub type LedgerResult<T> = Result<T, String>;
 pub const MINUTE_MS: i64 = 60_000;
@@ -12,12 +12,12 @@ pub const MINUTE_MS: i64 = 60_000;
 #[serde(rename_all = "camelCase")]
 pub struct Block {
     pub id: i64,
-    start_ms: i64,
-    end_ms: i64,
-    project_id: Option<i64>,
-    note: String,
+    pub(crate) start_ms: i64,
+    pub(crate) end_ms: i64,
+    pub(crate) project_id: Option<i64>,
+    pub(crate) note: String,
     is_imported: bool,
-    source_name: Option<String>,
+    pub(crate) source_name: Option<String>,
     source_color: Option<String>,
 }
 
@@ -232,7 +232,10 @@ fn get_block(connection: &Connection, id: i64) -> LedgerResult<Block> {
 }
 
 fn insert_block(connection: &Connection, block: &BlockEdit, source: Option<SourceLabel<'_>>) -> LedgerResult<Block> {
-    let name = source.and_then(|label| label.name).filter(|name| classifier::timer_name(Some(name)).is_some());
+    let name = source
+        .and_then(|label| label.name)
+        .or(block.name.as_deref())
+        .filter(|name| classifier::timer_name(Some(name)).is_some());
     let color = source.and_then(|label| label.color).filter(|color| valid_color(color));
     db(connection.execute(
         "INSERT INTO blocks (start_ms, end_ms, project_id, note, is_imported, source_name, source_color)
@@ -246,6 +249,29 @@ fn valid_color(color: &str) -> bool {
     color.strip_prefix('#').is_some_and(|hex| {
         hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
+}
+
+fn infer_project_attribute(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if ["体能", "锻炼", "运动", "健身", "力线", "跑步", "力量", "体育", "gym", "workout"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return "str";
+    }
+    if ["作息", "睡眠", "健康", "冥想", "习惯", "早起", "早睡", "护肝", "自律", "health"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return "con";
+    }
+    if ["小说", "写作", "灵感", "阅读", "娱乐", "探索", "设计", "音乐", "乐理", "创作", "画"]
+        .iter()
+        .any(|k| lower.contains(k))
+    {
+        return "per";
+    }
+    "int"
 }
 
 fn update_block(connection: &Connection, id: i64, block: &BlockEdit) -> LedgerResult<()> {
@@ -433,7 +459,42 @@ impl Ledger {
                  preset TEXT NOT NULL,
                  seconds INTEGER NOT NULL CHECK (seconds > 0),
                  PRIMARY KEY (day_ms, preset)
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS rpg_profile (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 mode TEXT NOT NULL DEFAULT 'standalone',
+                 habitica_user_id TEXT,
+                 habitica_username TEXT,
+                 day_start_hour INTEGER NOT NULL DEFAULT 4,
+                 hp REAL NOT NULL DEFAULT 50.0,
+                 max_hp REAL NOT NULL DEFAULT 50.0,
+                 exp REAL NOT NULL DEFAULT 0.0,
+                 to_next_level REAL NOT NULL DEFAULT 150.0,
+                 gp REAL NOT NULL DEFAULT 0.0,
+                 lvl INTEGER NOT NULL DEFAULT 1,
+                 active_boss_key TEXT NOT NULL DEFAULT 'boss_procrastination_dragon',
+                 boss_hp REAL NOT NULL DEFAULT 300.0,
+                 boss_max_hp REAL NOT NULL DEFAULT 300.0,
+                 last_cron_date TEXT
+             );
+             CREATE TABLE IF NOT EXISTS project_contracts (
+                 project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                 contract_type TEXT NOT NULL DEFAULT 'elective',
+                 target_minutes INTEGER NOT NULL DEFAULT 60,
+                 difficulty REAL NOT NULL DEFAULT 1.5,
+                 weekdays_mask INTEGER NOT NULL DEFAULT 127,
+                 cloud_alias TEXT UNIQUE
+             );
+             CREATE TABLE IF NOT EXISTS rpg_sync_ledger (
+                 logical_date TEXT NOT NULL,
+                 slot_key TEXT NOT NULL,
+                 minutes_snapshot INTEGER NOT NULL,
+                 synced_cloud INTEGER NOT NULL DEFAULT 0,
+                 reward_json TEXT,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY (logical_date, slot_key)
+             );
+             INSERT OR IGNORE INTO rpg_profile (id) VALUES (1);",
         ))?;
         let mut migrate_totals = false;
         for (table, column, definition) in [
@@ -466,6 +527,18 @@ impl Ledger {
             ("blocks", "source_name", "source_name TEXT"),
             ("blocks", "source_color", "source_color TEXT"),
             ("blocks", "archived_aggregate", "archived_aggregate INTEGER NOT NULL DEFAULT 0"),
+            ("rpg_profile", "auto_alloc_strategy", "auto_alloc_strategy TEXT NOT NULL DEFAULT 'manual'"),
+            ("project_contracts", "attribute", "attribute TEXT NOT NULL DEFAULT ''"),
+            ("project_contracts", "bound_task_id", "bound_task_id TEXT"),
+            ("project_contracts", "bound_task_text", "bound_task_text TEXT"),
+            ("project_contracts", "chunk_minutes", "chunk_minutes INTEGER NOT NULL DEFAULT 25"),
+            ("preferences", "nudge_enabled", "nudge_enabled INTEGER NOT NULL DEFAULT 0"),
+            ("preferences", "nudge_persona", "nudge_persona TEXT NOT NULL DEFAULT 'sarcastic'"),
+            ("preferences", "nudge_custom_prompt", "nudge_custom_prompt TEXT NOT NULL DEFAULT ''"),
+            ("preferences", "nudge_idle_minutes", "nudge_idle_minutes INTEGER NOT NULL DEFAULT 45"),
+            ("preferences", "nudge_gogh_offline_minutes", "nudge_gogh_offline_minutes INTEGER NOT NULL DEFAULT 60"),
+            ("preferences", "nudge_quiet_start", "nudge_quiet_start INTEGER NOT NULL DEFAULT 23"),
+            ("preferences", "nudge_quiet_end", "nudge_quiet_end INTEGER NOT NULL DEFAULT 8"),
         ] {
             let present: bool = db(connection.query_row(
                 &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'"),
@@ -1407,6 +1480,58 @@ impl Ledger {
         self.preferences()
     }
 
+    pub fn nudge_config(&self) -> nudge::NudgeConfig {
+        self.connection
+            .query_row(
+                "SELECT COALESCE(nudge_enabled, 0), COALESCE(nudge_persona, 'sarcastic'),
+                        COALESCE(nudge_custom_prompt, ''), COALESCE(nudge_idle_minutes, 45),
+                        COALESCE(nudge_gogh_offline_minutes, 60),
+                        COALESCE(nudge_quiet_start, 23), COALESCE(nudge_quiet_end, 8)
+                 FROM preferences WHERE id = 1",
+                [],
+                |row| {
+                    Ok(nudge::NudgeConfig {
+                        enabled: row.get::<_, bool>(0)?,
+                        persona: row.get(1)?,
+                        custom_prompt: row.get(2)?,
+                        idle_minutes: row.get(3)?,
+                        gogh_offline_minutes: row.get(4)?,
+                        quiet_start: row.get(5)?,
+                        quiet_end: row.get(6)?,
+                    })
+                },
+            )
+            .unwrap_or_default()
+    }
+
+    pub fn save_nudge_config(&mut self, cfg: &nudge::NudgeConfig) -> LedgerResult<nudge::NudgeConfig> {
+        let persona = match cfg.persona.as_str() {
+            "sarcastic" | "drill" | "gentle" | "tactician" | "custom" => cfg.persona.as_str(),
+            _ => "sarcastic",
+        };
+        let idle = cfg.idle_minutes.clamp(10, 360);
+        let offline = cfg.gogh_offline_minutes.clamp(10, 480);
+        let q_start = cfg.quiet_start.min(23);
+        let q_end = cfg.quiet_end.min(23);
+        db(self.connection.execute(
+            "UPDATE preferences
+             SET nudge_enabled = ?1, nudge_persona = ?2, nudge_custom_prompt = ?3,
+                 nudge_idle_minutes = ?4, nudge_gogh_offline_minutes = ?5,
+                 nudge_quiet_start = ?6, nudge_quiet_end = ?7
+             WHERE id = 1",
+            params![cfg.enabled, persona, cfg.custom_prompt.trim(), idle, offline, q_start, q_end],
+        ))?;
+        Ok(self.nudge_config())
+    }
+
+    pub fn last_focus_end_ms(&self, since_ms: i64) -> LedgerResult<Option<i64>> {
+        db(self.connection.query_row(
+            "SELECT MAX(end_ms) FROM blocks WHERE archived_aggregate = 0 AND end_ms >= ?1",
+            [since_ms],
+            |row| row.get(0),
+        ))
+    }
+
     /// Projects with their natural-language rules, for the LLM prompt.
     pub fn llm_projects(&self) -> LedgerResult<Vec<(i64, String, String)>> {
         let mut statement = db(self.connection.prepare(
@@ -1461,6 +1586,562 @@ impl Ledger {
             "UPDATE preferences SET baked_wallpaper_path = ?1 WHERE id = 1", [path],
         ))?;
         self.preferences()
+    }
+
+    // ── RPG & Habitica dual-engine persistence ───────────────────────────────
+
+    pub fn rpg_profile(&self) -> LedgerResult<rpg::RpgProfile> {
+        db(self.connection.query_row(
+            "SELECT mode, habitica_user_id, habitica_username, day_start_hour,
+                    hp, max_hp, exp, to_next_level, gp, lvl,
+                    active_boss_key, boss_hp, boss_max_hp, last_cron_date,
+                    COALESCE(auto_alloc_strategy, 'manual')
+             FROM rpg_profile WHERE id = 1",
+            [],
+            |row| {
+                let boss_key: String = row.get(10)?;
+                let boss_name = rpg::standalone::boss_by_key(&boss_key).name.to_owned();
+                Ok(rpg::RpgProfile {
+                    mode: row.get(0)?,
+                    habitica_user_id: row.get(1)?,
+                    habitica_username: row.get(2)?,
+                    day_start_hour: row.get(3)?,
+                    hp: row.get(4)?,
+                    max_hp: row.get(5)?,
+                    exp: row.get(6)?,
+                    to_next_level: row.get(7)?,
+                    gp: row.get(8)?,
+                    lvl: row.get(9)?,
+                    active_boss_key: boss_key,
+                    active_boss_name: boss_name,
+                    boss_hp: row.get(11)?,
+                    boss_max_hp: row.get(12)?,
+                    last_cron_date: row.get(13)?,
+                    auto_alloc_strategy: row.get(14)?,
+                })
+            },
+        ))
+    }
+
+    pub fn save_rpg_profile(&self, profile: &rpg::RpgProfile) -> LedgerResult<()> {
+        let strat = match profile.auto_alloc_strategy.as_str() {
+            "mage_int" | "boss_str" | "survivor_con" | "focus_mirror" | "manual" => {
+                profile.auto_alloc_strategy.as_str()
+            }
+            _ => "manual",
+        };
+        db(self.connection.execute(
+            "UPDATE rpg_profile
+             SET mode = ?1, habitica_user_id = ?2, habitica_username = ?3, day_start_hour = ?4,
+                 hp = ?5, max_hp = ?6, exp = ?7, to_next_level = ?8, gp = ?9, lvl = ?10,
+                 active_boss_key = ?11, boss_hp = ?12, boss_max_hp = ?13, last_cron_date = ?14,
+                 auto_alloc_strategy = ?15
+             WHERE id = 1",
+            params![
+                profile.mode,
+                profile.habitica_user_id,
+                profile.habitica_username,
+                profile.day_start_hour.min(12),
+                profile.hp,
+                profile.max_hp,
+                profile.exp,
+                profile.to_next_level,
+                profile.gp,
+                profile.lvl,
+                profile.active_boss_key,
+                profile.boss_hp,
+                profile.boss_max_hp,
+                profile.last_cron_date,
+                strat,
+            ],
+        ))?;
+        Ok(())
+    }
+
+    pub fn project_contracts(&self) -> LedgerResult<Vec<rpg::ProjectContract>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT p.id, p.name,
+                    COALESCE(c.contract_type, CASE WHEN p.id = ?1 THEN 'none' ELSE 'habit' END),
+                    COALESCE(c.target_minutes, 60),
+                    COALESCE(c.difficulty, 1.5),
+                    COALESCE(c.weekdays_mask, 127),
+                    c.cloud_alias,
+                    COALESCE(c.attribute, ''),
+                    c.bound_task_id,
+                    c.bound_task_text,
+                    COALESCE(c.chunk_minutes, 25)
+             FROM projects p
+             LEFT JOIN project_contracts c ON c.project_id = p.id
+             ORDER BY p.id",
+        ))?;
+        let rows = db(stmt.query_map([self.fallback_project_id], |row| {
+            let name: String = row.get(1)?;
+            let raw_type: String = row.get(2)?;
+            let normalized_type = if raw_type == "elective" {
+                "habit".to_owned()
+            } else {
+                raw_type
+            };
+            let raw_attr: String = row.get(7)?;
+            let attribute = match raw_attr.as_str() {
+                "str" | "int" | "con" | "per" => raw_attr,
+                _ => infer_project_attribute(&name).to_owned(),
+            };
+            Ok(rpg::ProjectContract {
+                project_id: row.get(0)?,
+                contract_type: normalized_type,
+                target_minutes: row.get(3)?,
+                difficulty: row.get(4)?,
+                weekdays_mask: row.get(5)?,
+                cloud_alias: row.get(6)?,
+                attribute,
+                bound_task_id: row.get(8)?,
+                bound_task_text: row.get(9)?,
+                chunk_minutes: row.get(10)?,
+            })
+        }))?;
+        db(rows.collect())
+    }
+
+    pub fn save_project_contract(&mut self, contract: &rpg::ProjectContract) -> LedgerResult<rpg::ProjectContract> {
+        if !project_exists(&self.connection, contract.project_id) {
+            return Err("该项目已不存在。".into());
+        }
+        let kind = match contract.contract_type.as_str() {
+            "daily" => "daily",
+            "habit" | "elective" => "habit",
+            "todo" => "todo",
+            "none" => "none",
+            _ => return Err("无效的契约类型。".into()),
+        };
+        let target = contract.target_minutes.clamp(5, 60_000);
+        let diff = contract.difficulty.clamp(0.1, 2.0);
+        let mask = contract.weekdays_mask & 127;
+        let chunk = contract.chunk_minutes.clamp(5, 240);
+        let attr = match contract.attribute.as_str() {
+            "str" | "int" | "con" | "per" => contract.attribute.as_str(),
+            _ => "int",
+        };
+        let bound_id = contract
+            .bound_task_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let bound_text = if bound_id.is_some() {
+            contract
+                .bound_task_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let alias = match kind {
+            "daily" => Some(format!("fl_daily_p{}", contract.project_id)),
+            "habit" => Some(format!("fl_habit_p{}", contract.project_id)),
+            "todo" => Some(format!("fl_todo_p{}", contract.project_id)),
+            _ => None,
+        };
+        db(self.connection.execute(
+            "INSERT INTO project_contracts
+                (project_id, contract_type, target_minutes, difficulty, weekdays_mask, cloud_alias,
+                 attribute, bound_task_id, bound_task_text, chunk_minutes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(project_id) DO UPDATE SET
+                 contract_type = excluded.contract_type,
+                 target_minutes = excluded.target_minutes,
+                 difficulty = excluded.difficulty,
+                 weekdays_mask = excluded.weekdays_mask,
+                 cloud_alias = excluded.cloud_alias,
+                 attribute = excluded.attribute,
+                 bound_task_id = excluded.bound_task_id,
+                 bound_task_text = excluded.bound_task_text,
+                 chunk_minutes = excluded.chunk_minutes",
+            params![
+                contract.project_id,
+                kind,
+                target,
+                diff,
+                mask,
+                alias,
+                attr,
+                bound_id,
+                bound_text,
+                chunk
+            ],
+        ))?;
+        Ok(rpg::ProjectContract {
+            project_id: contract.project_id,
+            contract_type: kind.to_owned(),
+            target_minutes: target,
+            difficulty: diff,
+            weekdays_mask: mask,
+            cloud_alias: alias,
+            attribute: attr.to_owned(),
+            bound_task_id: bound_id,
+            bound_task_text: bound_text,
+            chunk_minutes: chunk,
+        })
+    }
+
+    pub fn project_minutes_total(&self) -> LedgerResult<HashMap<i64, i64>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT project_id, start_ms, end_ms FROM blocks
+             WHERE archived_aggregate = 0 AND project_id IS NOT NULL",
+        ))?;
+        let rows = db(stmt.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        }))?;
+        let mut totals: HashMap<i64, i64> = HashMap::new();
+        for row in rows {
+            let (pid, s, e) = db(row)?;
+            if e > s {
+                let mins = (e - s + MINUTE_MS / 2) / MINUTE_MS;
+                *totals.entry(pid).or_insert(0) += mins;
+            }
+        }
+        Ok(totals)
+    }
+
+    pub fn blocks_in_range(&self, start_ms: i64, end_ms: i64) -> LedgerResult<Vec<Block>> {
+        let mut stmt = db(self.connection.prepare(&format!(
+            "SELECT {BLOCK_COLUMNS} FROM blocks
+             WHERE archived_aggregate = 0 AND start_ms < ?2 AND end_ms > ?1
+             ORDER BY start_ms, id"
+        )))?;
+        let rows = db(stmt.query_map(params![start_ms, end_ms], block_from_row))?;
+        db(rows.collect())
+    }
+
+    pub fn completed_todo_ids(&self) -> LedgerResult<Vec<i64>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT DISTINCT slot_key FROM rpg_sync_ledger WHERE slot_key LIKE 'todo:%'",
+        ))?;
+        let rows = db(stmt.query_map([], |row| row.get::<_, String>(0)))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let key = db(row)?;
+            if let Some(id) = key.strip_prefix("todo:").and_then(|rest| rest.parse::<i64>().ok()) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn project_name_map(&self) -> LedgerResult<HashMap<i64, String>> {
+        let mut stmt = db(self.connection.prepare("SELECT id, name FROM projects"))?;
+        let rows = db(stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))))?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, name) = db(row)?;
+            map.insert(id, name);
+        }
+        Ok(map)
+    }
+
+    /// Clipped effective focus minutes per project inside `[start_ms, end_ms)`.
+    pub fn project_minutes_in_range(&self, start_ms: i64, end_ms: i64) -> LedgerResult<HashMap<i64, i64>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT project_id, start_ms, end_ms FROM blocks
+             WHERE archived_aggregate = 0 AND project_id IS NOT NULL
+               AND start_ms < ?2 AND end_ms > ?1",
+        ))?;
+        let rows = db(stmt.query_map(params![start_ms, end_ms], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+        }))?;
+        let mut totals: HashMap<i64, i64> = HashMap::new();
+        for row in rows {
+            let (pid, s, e) = db(row)?;
+            let clipped_start = s.max(start_ms);
+            let clipped_end = e.min(end_ms);
+            if clipped_end > clipped_start {
+                let mins = (clipped_end - clipped_start + MINUTE_MS / 2) / MINUTE_MS;
+                *totals.entry(pid).or_insert(0) += mins;
+            }
+        }
+        Ok(totals)
+    }
+
+    pub fn rpg_slot_exists(&self, logical_date: &str, slot_key: &str) -> LedgerResult<bool> {
+        db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM rpg_sync_ledger WHERE logical_date = ?1 AND slot_key = ?2)",
+            params![logical_date, slot_key],
+            |row| row.get(0),
+        ))
+    }
+
+    pub fn insert_rpg_slot(
+        &self,
+        logical_date: &str,
+        slot_key: &str,
+        minutes_snapshot: i64,
+        synced_cloud: i64,
+        reward_json: Option<&str>,
+    ) -> LedgerResult<bool> {
+        let now = chrono::Utc::now().timestamp_millis();
+        let changed = db(self.connection.execute(
+            "INSERT OR IGNORE INTO rpg_sync_ledger
+                (logical_date, slot_key, minutes_snapshot, synced_cloud, reward_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![logical_date, slot_key, minutes_snapshot, synced_cloud, reward_json, now],
+        ))?;
+        Ok(changed > 0)
+    }
+
+    pub fn mark_rpg_slot_synced(
+        &self,
+        logical_date: &str,
+        slot_key: &str,
+        reward_json: Option<&str>,
+    ) -> LedgerResult<()> {
+        db(self.connection.execute(
+            "UPDATE rpg_sync_ledger SET synced_cloud = 1, reward_json = COALESCE(?3, reward_json)
+             WHERE logical_date = ?1 AND slot_key = ?2",
+            params![logical_date, slot_key, reward_json],
+        ))?;
+        Ok(())
+    }
+
+    pub fn rpg_pending_cloud_slots(&self, logical_date: &str) -> LedgerResult<Vec<String>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT slot_key FROM rpg_sync_ledger
+             WHERE logical_date = ?1 AND synced_cloud = 0 ORDER BY created_at, slot_key",
+        ))?;
+        let rows = db(stmt.query_map([logical_date], |row| row.get::<_, String>(0)))?;
+        db(rows.collect())
+    }
+
+    pub fn completed_daily_ids(&self, logical_date: &str) -> LedgerResult<Vec<i64>> {
+        let mut stmt = db(self.connection.prepare(
+            "SELECT slot_key FROM rpg_sync_ledger
+             WHERE logical_date = ?1 AND slot_key LIKE 'daily:%'",
+        ))?;
+        let rows = db(stmt.query_map([logical_date], |row| row.get::<_, String>(0)))?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let key = db(row)?;
+            if let Some(id) = key.strip_prefix("daily:").and_then(|rest| rest.parse::<i64>().ok()) {
+                ids.push(id);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn pending_cloud_sync_count(&self, logical_date: &str) -> LedgerResult<usize> {
+        let count: i64 = db(self.connection.query_row(
+            "SELECT COUNT(*) FROM rpg_sync_ledger WHERE logical_date = ?1 AND synced_cloud = 0",
+            [logical_date],
+            |row| row.get(0),
+        ))?;
+        Ok(count.max(0) as usize)
+    }
+
+    // ── AI one-click reclassification for fallback/unassigned blocks ─────────
+
+    pub fn fallback_blocks_in_range(&self, start_ms: i64, end_ms: i64) -> LedgerResult<Vec<Block>> {
+        let mut stmt = db(self.connection.prepare(&format!(
+            "SELECT {BLOCK_COLUMNS} FROM blocks
+             WHERE archived_aggregate = 0
+               AND start_ms < ?2 AND end_ms > ?1
+               AND (project_id IS NULL OR project_id = ?3)
+             ORDER BY start_ms, id"
+        )))?;
+        let rows = db(stmt.query_map(
+            params![start_ms, end_ms, self.fallback_project_id],
+            block_from_row,
+        ))?;
+        db(rows.collect())
+    }
+
+    pub fn refile_fallback_block(&mut self, block_id: i64, project_id: i64) -> LedgerResult<bool> {
+        if project_id == self.fallback_project_id || !project_exists(&self.connection, project_id) {
+            return Ok(false);
+        }
+        let changed = db(self.connection.execute(
+            "UPDATE blocks SET project_id = ?1
+             WHERE id = ?2 AND (project_id IS NULL OR project_id = ?3)",
+            params![project_id, block_id, self.fallback_project_id],
+        ))?;
+        Ok(changed > 0)
+    }
+
+    // ── Backup export / import (JSON & CSV) ──────────────────────────────────
+
+    pub fn export_backup_json(&self) -> LedgerResult<String> {
+        let snap = self.snapshot()?;
+        let contracts = self.project_contracts()?;
+        let profile = self.rpg_profile()?;
+        let payload = serde_json::json!({
+            "format": "focus-ledger-backup-v1",
+            "exportedAt": chrono::Utc::now().to_rfc3339(),
+            "projects": snap.projects,
+            "blocks": snap.blocks,
+            "contracts": contracts,
+            "rpgProfile": {
+                "dayStartHour": profile.day_start_hour,
+                "hp": profile.hp,
+                "maxHp": profile.max_hp,
+                "exp": profile.exp,
+                "toNextLevel": profile.to_next_level,
+                "gp": profile.gp,
+                "lvl": profile.lvl,
+                "activeBossKey": profile.active_boss_key,
+                "bossHp": profile.boss_hp,
+                "bossMaxHp": profile.boss_max_hp,
+            },
+        });
+        serde_json::to_string_pretty(&payload).map_err(|error| error.to_string())
+    }
+
+    pub fn export_blocks_csv(&self) -> LedgerResult<String> {
+        let snap = self.snapshot()?;
+        let names = self.project_name_map()?;
+        let mut out = String::from("\u{FEFF}start,end,minutes,project,timer_name,note,imported\n");
+        let esc = |s: &str| {
+            if s.contains([',', '"', '\n', '\r']) {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_owned()
+            }
+        };
+        for block in &snap.blocks {
+            let fmt = |ms: i64| {
+                chrono::DateTime::from_timestamp_millis(ms)
+                    .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_default()
+            };
+            let minutes = ((block.end_ms - block.start_ms) / MINUTE_MS).max(1);
+            let pname = block
+                .project_id
+                .and_then(|id| names.get(&id))
+                .map(String::as_str)
+                .unwrap_or("未分类");
+            let sname = block.source_name.as_deref().unwrap_or("");
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{}\n",
+                fmt(block.start_ms),
+                fmt(block.end_ms),
+                minutes,
+                esc(pname),
+                esc(sname),
+                esc(&block.note),
+                if block.is_imported { "true" } else { "false" }
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Merges projects and non-duplicate blocks from a Focus Ledger JSON backup.
+    pub fn import_backup_json(&mut self, json_text: &str) -> LedgerResult<(usize, usize)> {
+        let value: serde_json::Value =
+            serde_json::from_str(json_text).map_err(|error| format!("备份文件 JSON 格式无效：{error}"))?;
+        let mut imported_projects = 0usize;
+        let mut imported_blocks = 0usize;
+        let mut project_id_map: HashMap<i64, i64> = HashMap::new();
+
+        // Map existing projects by name first.
+        let existing_by_name: HashMap<String, i64> = {
+            let mut stmt = db(self.connection.prepare("SELECT id, name FROM projects"))?;
+            let rows = db(stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))))?;
+            let mut map = HashMap::new();
+            for row in rows {
+                let (id, name) = db(row)?;
+                map.insert(name, id);
+            }
+            map
+        };
+
+        if let Some(projects) = value["projects"].as_array() {
+            for item in projects {
+                let old_id = item["id"].as_i64().unwrap_or(0);
+                let name = item["name"].as_str().unwrap_or("").trim();
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some(&existing_id) = existing_by_name.get(name) {
+                    if old_id > 0 {
+                        project_id_map.insert(old_id, existing_id);
+                    }
+                    continue;
+                }
+                let emoji = item["emoji"].as_str().unwrap_or("📌");
+                let color = item["color"].as_str().filter(|c| valid_color(c)).unwrap_or("#7C9CBF");
+                let bge = item["bgeKeywords"].as_str().unwrap_or("");
+                let prompt = item["llmPrompt"].as_str().unwrap_or("");
+                // Find an unused shortcut or leave empty if unavailable.
+                let mut shortcut = item["shortcut"].as_str().unwrap_or("").trim().to_ascii_uppercase();
+                let taken: bool = shortcut.is_empty()
+                    || db(self.connection.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM projects WHERE shortcut = ?1)",
+                        [&shortcut],
+                        |row| row.get(0),
+                    ))?;
+                if taken {
+                    shortcut = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                        .chars()
+                        .map(|c| c.to_string())
+                        .find(|cand| {
+                            self.connection
+                                .query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM projects WHERE shortcut = ?1)",
+                                    [cand],
+                                    |row| row.get::<_, bool>(0),
+                                )
+                                .unwrap_or(true)
+                                == false
+                        })
+                        .unwrap_or_default();
+                }
+                if !shortcut.is_empty() {
+                    db(self.connection.execute(
+                        "INSERT INTO projects (name, emoji, shortcut, color, keywords, llm_prompt, seeded)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                        params![name, emoji, shortcut, color, bge, prompt],
+                    ))?;
+                    let new_id = self.connection.last_insert_rowid();
+                    if old_id > 0 {
+                        project_id_map.insert(old_id, new_id);
+                    }
+                    imported_projects += 1;
+                }
+            }
+        }
+
+        if let Some(blocks) = value["blocks"].as_array() {
+            for item in blocks {
+                let (Some(start_ms), Some(end_ms)) = (item["startMs"].as_i64(), item["endMs"].as_i64()) else {
+                    continue;
+                };
+                if valid_interval(start_ms, end_ms).is_err() {
+                    continue;
+                }
+                let exists: bool = db(self.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blocks WHERE start_ms = ?1 AND end_ms = ?2 AND archived_aggregate = 0)",
+                    params![start_ms, end_ms],
+                    |row| row.get(0),
+                ))?;
+                if exists {
+                    continue;
+                }
+                let mapped_pid = item["projectId"]
+                    .as_i64()
+                    .and_then(|old| project_id_map.get(&old).copied().or_else(|| project_exists(&self.connection, old).then_some(old)));
+                let note = item["note"].as_str().unwrap_or("");
+                let is_imported = item["isImported"].as_bool().unwrap_or(false);
+                let source_name = item["sourceName"].as_str();
+                let source_color = item["sourceColor"].as_str().filter(|c| valid_color(c));
+                db(self.connection.execute(
+                    "INSERT INTO blocks (start_ms, end_ms, project_id, note, is_imported, source_name, source_color)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![start_ms, end_ms, mapped_pid, note, is_imported, source_name, source_color],
+                ))?;
+                imported_blocks += 1;
+            }
+        }
+
+        Ok((imported_projects, imported_blocks))
     }
 }
 
@@ -1708,5 +2389,65 @@ mod tests {
         assert_eq!(merged[0].end_ms, block.end_ms);
         assert_eq!(merged[0].project_id, block.project_id);
         assert_eq!(merged[0].note, block.note);
+    }
+
+    #[test]
+    fn rpg_contracts_default_to_habit_and_sync_ledger_is_idempotent() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let contracts = ledger.project_contracts().unwrap();
+        // Seeded projects default to habit (with smart inferred attribute); fallback (其他) defaults to none.
+        assert!(contracts.iter().any(|c| c.project_id == 1 && c.contract_type == "habit" && c.attribute == "int"));
+        assert!(contracts.iter().any(|c| c.project_id == 3 && c.attribute == "per"));
+        assert!(contracts.iter().any(|c| c.project_id == ledger.fallback_project_id && c.contract_type == "none"));
+
+        // Saving a daily contract assigns an ASCII cloud alias and keeps bound task metadata.
+        let saved = ledger.save_project_contract(&rpg::ProjectContract {
+            project_id: 1,
+            contract_type: "daily".into(),
+            target_minutes: 150,
+            difficulty: 2.0,
+            weekdays_mask: 31,
+            cloud_alias: None,
+            attribute: "int".into(),
+            bound_task_id: Some("uuid-daily-math".into()),
+            bound_task_text: Some("每日数学冲刺".into()),
+            chunk_minutes: 30,
+        }).unwrap();
+        assert_eq!(saved.cloud_alias.as_deref(), Some("fl_daily_p1"));
+        assert_eq!(saved.weekdays_mask, 31);
+        assert_eq!(saved.bound_task_id.as_deref(), Some("uuid-daily-math"));
+        assert_eq!(saved.chunk_minutes, 30);
+
+        // Idempotent ledger lock: same (logical_date, slot_key) can only insert once.
+        assert!(ledger.insert_rpg_slot("2026-12-06", "daily:1", 155, 0, None).unwrap());
+        assert!(!ledger.insert_rpg_slot("2026-12-06", "daily:1", 180, 0, None).unwrap());
+        assert_eq!(ledger.pending_cloud_sync_count("2026-12-06").unwrap(), 1);
+        ledger.mark_rpg_slot_synced("2026-12-06", "daily:1", Some("{}")).unwrap();
+        assert_eq!(ledger.pending_cloud_sync_count("2026-12-06").unwrap(), 0);
+        assert_eq!(ledger.completed_daily_ids("2026-12-06").unwrap(), vec![1]);
+    }
+
+    #[test]
+    fn backup_json_round_trip_deduplicates_existing_blocks() {
+        let mut src = Ledger::open(Path::new(":memory:")).unwrap();
+        src.save_block(BlockEdit {
+            id: None,
+            start_ms: 1_760_000_040_000,
+            end_ms: 1_760_000_040_000 + 45 * MINUTE_MS,
+            project_id: Some(1),
+            note: "线性代数习题".into(),
+            name: Some("线代".into()),
+        }).unwrap();
+        let json = src.export_backup_json().unwrap();
+        let csv = src.export_blocks_csv().unwrap();
+        assert!(csv.contains("线性代数习题"));
+        assert!(csv.contains("线代"));
+
+        let mut dst = Ledger::open(Path::new(":memory:")).unwrap();
+        let (_, blocks1) = dst.import_backup_json(&json).unwrap();
+        assert_eq!(blocks1, 1);
+        // Re-importing the exact same backup must not create duplicates.
+        let (_, blocks2) = dst.import_backup_json(&json).unwrap();
+        assert_eq!(blocks2, 0);
     }
 }

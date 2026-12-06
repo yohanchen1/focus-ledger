@@ -12,12 +12,18 @@ export type BlockEditorTarget =
   | { kind: 'existing'; id: number }
   | { kind: 'new'; startMs: number; endMs: number; pending?: Pending }
 
+export type UndoEntry =
+  | { kind: 'restore-block'; label: string; before: Block }
+  | { kind: 'recreate-block'; label: string; block: Block }
+  | { kind: 'unmerge'; label: string; mergedId: number; first: Block; second: Block }
+
 interface BlockEditorProps {
   target: BlockEditorTarget
   snapshot: Snapshot
   onRefresh: () => Promise<void>
   onClose: () => void
   onNotice: (notice: NoticeData) => void
+  onPushUndo?: (entry: UndoEntry) => void
 }
 
 export function blockTimeRange({ startMs, endMs }: Pick<Block, 'startMs' | 'endMs'>) {
@@ -25,7 +31,7 @@ export function blockTimeRange({ startMs, endMs }: Pick<Block, 'startMs' | 'endM
   return `${clock(startMs)}–${clock(endMs)}${nextDate ? ` (${dayKey(new Date(endMs))})` : ''}`
 }
 
-export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: BlockEditorProps) {
+export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice, onPushUndo }: BlockEditorProps) {
   const block = target.kind === 'existing' ? snapshot.blocks.find((entry) => entry.id === target.id) : undefined
   const pending = target.kind === 'new' ? target.pending : undefined
   const [projectOverride, setProjectOverride] = useState<number | null | undefined>()
@@ -70,7 +76,7 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
       await onRefresh()
       setAction(null)
       setCustomSplit(undefined)
-      onNotice({ text: message })
+      onNotice({ text: t(message) })
       if (close) onClose()
     } catch (reason) {
       setError(errorMessage(reason))
@@ -83,14 +89,18 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
   function save(event: FormEvent) {
     event.preventDefault()
     if (block) {
-      void run(() => bridge.saveBlock({ ...block, projectId, note, name: sessionName.trim() || null }), 'Block saved.', true)
+      const before = { ...block }
+      void run(async () => {
+        await bridge.saveBlock({ ...block, projectId, note, name: sessionName.trim() || null })
+        onPushUndo?.({ kind: 'restore-block', label: '编辑时段', before })
+      }, 'Block saved.', true)
       return
     }
     if (target.kind !== 'new') return
     const startMs = start === dateTimeInput(target.startMs) ? target.startMs : parseLocalMinute(start)
     const endMs = end === dateTimeInput(target.endMs) ? target.endMs : parseLocalMinute(end)
     if (startMs === null || endMs === null || endMs <= startMs) {
-      setError('Enter a valid local start and an end after it.')
+      setError(t('Enter a valid local start and an end after it.'))
       return
     }
     if (pending) {
@@ -101,12 +111,16 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
       }), 'Session placed.', true)
       return
     }
-    void run(() => bridge.saveBlock({ id: null, startMs, endMs, projectId, note }), 'Block added.', true)
+    void run(() => bridge.saveBlock({ id: null, startMs, endMs, projectId, note, name: sessionName.trim() || null }), 'Block added.', true)
   }
 
   function nudge(block: Block, offset: number) {
+    const before = { ...block }
     const delta = offset * MINUTE
-    void run(() => bridge.saveBlock({ ...block, startMs: block.startMs + delta, endMs: block.endMs + delta }), 'Block moved.')
+    void run(async () => {
+      await bridge.saveBlock({ ...block, startMs: block.startMs + delta, endMs: block.endMs + delta })
+      onPushUndo?.({ kind: 'restore-block', label: '移动时段', before })
+    }, 'Block moved.')
   }
 
   /** Changes the length, keeping the end anchored exactly as the HUD does. */
@@ -114,8 +128,12 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
     const current = minutesBetween(block.startMs, block.endMs)
     const next = Math.max(1, current + deltaMinutes)
     if (next === current) return
+    const before = { ...block }
     void run(
-      () => bridge.updateCompletedBlock({ id: block.id, minutes: next }),
+      async () => {
+        await bridge.updateCompletedBlock({ id: block.id, minutes: next })
+        onPushUndo?.({ kind: 'restore-block', label: '调整时长', before })
+      },
       'Duration updated.',
     )
   }
@@ -209,7 +227,7 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
         <label className="field">{t('Note')}
           <textarea rows={2} value={note} onChange={(event) => setNoteOverride(event.target.value)} />
         </label>
-        <div className="editor-save"><Button size="sm" type="submit" disabled={busy}>{pending ? 'Place session' : 'Save block'}</Button></div>
+        <div className="editor-save"><Button size="sm" type="submit" disabled={busy}>{pending ? t('Place session') : t('Save block')}</Button></div>
       </form>
       {block && (
         <>
@@ -241,7 +259,14 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
                 return (
                   <Button key={neighbor.id} variant="outline" size="sm" disabled={busy} className="merge-choice"
                     title={sameProject ? t('同一项目，可直接合并') : t('不同项目，合并后以当前时段的项目为准')}
-                    onClick={() => void run(() => bridge.mergeBlocks(block.id, neighbor.id), 'Blocks merged.') }>
+                    onClick={() => {
+                      const first = { ...block }
+                      const second = { ...neighbor }
+                      void run(async () => {
+                        await bridge.mergeBlocks(block.id, neighbor.id)
+                        onPushUndo?.({ kind: 'unmerge', label: '合并时段', mergedId: block.id, first, second })
+                      }, 'Blocks merged.')
+                    }}>
                     <span>{clock(neighbor.startMs)}–{clock(neighbor.endMs)}</span>
                     <span>{project?.name ?? t('Unassigned')}</span>
                     {sameProject && <em className="merge-same">{t('同项目')}</em>}
@@ -252,11 +277,17 @@ export function BlockEditor({ target, snapshot, onRefresh, onClose, onNotice }: 
           )}
           {action === 'delete' && (
             <div className="editor-action-detail delete-confirmation" role="group" aria-label="Confirm block removal">
-              <p>Remove this time block and its note?</p>
+              <p>{t('Remove this block?')}</p>
               <div>
                 <Button variant="outline" size="sm" ref={cancelDelete} onClick={() => toggleAction(null)}>{t('Cancel')}</Button>
                 <Button variant="danger" size="sm" disabled={busy}
-                  onClick={() => void run(() => bridge.deleteBlock(block.id), 'Block removed.', true)}>Remove block</Button>
+                  onClick={() => {
+                    const removed = { ...block }
+                    void run(async () => {
+                      await bridge.deleteBlock(block.id)
+                      onPushUndo?.({ kind: 'recreate-block', label: '删除时段', block: removed })
+                    }, 'Block removed.', true)
+                  }}>{t('Delete')}</Button>
               </div>
             </div>
           )}

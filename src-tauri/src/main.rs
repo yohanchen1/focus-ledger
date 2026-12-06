@@ -7,6 +7,8 @@ mod desktop;
 mod gogh;
 mod ledger;
 mod llm;
+mod nudge;
+mod rpg;
 mod wallpaper;
 
 fn main() {
@@ -47,6 +49,31 @@ fn main() {
             commands::show_card,
             commands::focus_card,
             commands::hide_card,
+            commands::save_project_contract,
+            commands::rpg_login_password,
+            commands::rpg_bind_token,
+            commands::rpg_disconnect,
+            commands::rpg_set_day_start,
+            commands::rpg_set_alloc_strategy,
+            commands::rpg_stat_advice,
+            commands::rpg_allocate_stats,
+            commands::rpg_cast_spell,
+            commands::rpg_score_cloud_task,
+            commands::rpg_score_checklist,
+            commands::rpg_create_cloud_task,
+            commands::rpg_ai_match_today,
+            commands::rpg_sync_now,
+            commands::rpg_reconcile,
+            commands::open_habitica_window,
+            commands::reclassify_fallback_blocks,
+            commands::export_backup_json,
+            commands::export_blocks_csv,
+            commands::import_backup_json,
+            commands::open_data_dir,
+            commands::set_autostart,
+            commands::save_nudge_config,
+            commands::trigger_nudge_test,
+            commands::dismiss_nudge,
         ])
         .run(tauri::generate_context!())
         .expect("Focus Ledger could not start");

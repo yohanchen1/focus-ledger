@@ -12,6 +12,8 @@ use crate::{
     ledger::{
         Block, BlockEdit, CompletionEdit, Ledger, LedgerResult, Preferences, ProjectEdit, Snapshot,
     },
+    nudge::{self, NudgeConfig, NudgePayload},
+    rpg::{self, ProjectContract, RpgRewardNotice, RpgSnapshot},
     wallpaper,
 };
 
@@ -27,6 +29,11 @@ pub struct DesktopSnapshot {
     /// gogh's own timer preset names, for one-click naming.
     gogh_presets: Vec<String>,
     completion_block_id: Option<i64>,
+    rpg: RpgSnapshot,
+    autostart_enabled: bool,
+    nudge_config: NudgeConfig,
+    latest_nudge: Option<NudgePayload>,
+    gogh_running: bool,
 }
 
 #[derive(Serialize)]
@@ -79,11 +86,41 @@ pub async fn get_snapshot(state: State<'_, Desktop>) -> LedgerResult<DesktopSnap
 
 fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
     // Read all SQLite fields under one lock. Release it before reading other state.
-    let (ledger, time_rules, gogh_presets) = {
+    let (ledger, time_rules, gogh_presets, nudge_config, rpg_base) = {
         let guard = ledger(state)?;
         let snapshot = guard.snapshot()?;
         let presets = serde_json::from_str(&snapshot.preferences.gogh_presets).unwrap_or_default();
-        (snapshot, guard.time_rules(), presets)
+        let nudge_cfg = guard.nudge_config();
+        let profile = guard.rpg_profile()?;
+        let contracts = guard.project_contracts()?;
+        let today = rpg::standalone::current_logical_date(profile.day_start_hour);
+        let logical_date = rpg::standalone::logical_date_string(today);
+        let (day_start, day_end) = rpg::standalone::logical_day_bounds(today, profile.day_start_hour);
+        let today_minutes = guard.project_minutes_in_range(day_start, day_end)?;
+        let total_minutes = guard.project_minutes_total()?;
+        let completed_daily_ids = guard.completed_daily_ids(&logical_date)?;
+        let completed_todo_ids = guard.completed_todo_ids()?;
+        let pending_cloud_sync = if profile.mode == "habitica" {
+            guard.pending_cloud_sync_count(&logical_date)?
+        } else {
+            0
+        };
+        (
+            snapshot,
+            guard.time_rules(),
+            presets,
+            nudge_cfg,
+            (
+                profile,
+                contracts,
+                logical_date,
+                today_minutes,
+                total_minutes,
+                completed_daily_ids,
+                completed_todo_ids,
+                pending_cloud_sync,
+            ),
+        )
     };
     let capture = state
         .capture
@@ -91,6 +128,32 @@ fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
         .map_err(|_| "The gogh watcher is unavailable.")?
         .clone();
     let completion_block_id = state.completion_block_id.lock().ok().and_then(|id| *id);
+    let cloud_stats = state.cloud_stats.lock().ok().and_then(|s| s.clone());
+    let party_quest = state.party_quest.lock().ok().and_then(|q| q.clone());
+    let cloud_tasks = state.cloud_tasks.lock().ok().map(|t| t.clone()).unwrap_or_default();
+    let last_reward = state.last_rpg_reward.lock().ok().and_then(|r| r.clone());
+    let (
+        profile,
+        contracts,
+        logical_date,
+        today_minutes,
+        total_minutes,
+        completed_daily_ids,
+        completed_todo_ids,
+        pending_cloud_sync,
+    ) = rpg_base;
+    let companion = rpg::build_companion_status(&profile);
+    let spells = cloud_stats
+        .as_ref()
+        .map(|stats| rpg::copilot::build_class_spells(stats, party_quest.as_ref(), &cloud_tasks))
+        .unwrap_or_default();
+    let stat_advice = if cloud_stats.is_some() {
+        rpg::copilot::recommend_stat_allocation(state, None, false).ok()
+    } else {
+        None
+    };
+    let latest_nudge = state.latest_nudge.lock().ok().and_then(|n| n.clone());
+    let gogh_running = state.gogh_running.lock().map(|g| *g).unwrap_or(false);
     Ok(DesktopSnapshot {
         ledger,
         capture,
@@ -99,6 +162,27 @@ fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
         time_rules,
         gogh_presets,
         completion_block_id,
+        rpg: RpgSnapshot {
+            profile,
+            contracts,
+            logical_date,
+            today_minutes,
+            total_minutes,
+            completed_daily_ids,
+            completed_todo_ids,
+            companion,
+            cloud_stats,
+            party_quest,
+            cloud_tasks,
+            spells,
+            stat_advice,
+            last_reward,
+            pending_cloud_sync,
+        },
+        autostart_enabled: nudge::is_autostart_enabled(),
+        nudge_config,
+        latest_nudge,
+        gogh_running,
     })
 }
 
@@ -137,6 +221,7 @@ pub async fn import_gogh_history(app: AppHandle) -> LedgerResult<ImportReport> {
         let state = app.state::<Desktop>();
         let report = state.sync_history(&sessions, &entries, &presets)?;
         desktop::changed(&app);
+        desktop::spawn_rpg_reconcile(&app, false);
         Ok(ImportReport {
             intervals: report.intervals,
             daily_totals: report.daily_totals,
@@ -153,7 +238,9 @@ pub fn save_block(
     state: State<'_, Desktop>,
     block: BlockEdit,
 ) -> LedgerResult<Block> {
-    update(&app, &state, |ledger| ledger.save_block(block))
+    let saved = update(&app, &state, |ledger| ledger.save_block(block))?;
+    desktop::spawn_rpg_reconcile(&app, false);
+    Ok(saved)
 }
 
 /// Applies a partial edit to the block shown in the completion card. The end time
@@ -203,9 +290,11 @@ pub fn place_pending(
     project_id: Option<i64>,
     note: String,
 ) -> LedgerResult<Block> {
-    update(&app, &state, |ledger| {
+    let saved = update(&app, &state, |ledger| {
         ledger.place_pending(id, start_ms, minutes, project_id, note)
-    })
+    })?;
+    desktop::spawn_rpg_reconcile(&app, false);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -465,6 +554,450 @@ pub fn hide_card(app: AppHandle) -> LedgerResult<()> {
     desktop::hide_quick(&app)
 }
 
+// ── RPG & Habitica commands ──────────────────────────────────────────────────
+
+#[tauri::command]
+pub fn save_project_contract(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    contract: ProjectContract,
+) -> LedgerResult<ProjectContract> {
+    let saved = update(&app, &state, |ledger| ledger.save_project_contract(&contract))?;
+    desktop::spawn_rpg_reconcile(&app, false);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn rpg_login_password(
+    app: AppHandle,
+    username: String,
+    password: String,
+) -> LedgerResult<rpg::auth::HabiticaAccount> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = rpg::auth::login_with_password(&username, &password)?;
+        let state = app.state::<Desktop>();
+        {
+            let ledger = state.ledger()?;
+            let mut profile = ledger.rpg_profile()?;
+            profile.mode = "habitica".into();
+            profile.habitica_user_id = Some(account.user_id.clone());
+            profile.habitica_username = Some(account.username.clone());
+            profile.day_start_hour = account.day_start;
+            ledger.save_rpg_profile(&profile)?;
+        }
+        let _ = rpg::refresh_cloud_state(&state);
+        let _ = rpg::reconcile(&state);
+        desktop::changed(&app);
+        Ok(account)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_bind_token(
+    app: AppHandle,
+    user_id: String,
+    api_token: String,
+) -> LedgerResult<rpg::auth::HabiticaAccount> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let account = rpg::auth::bind_with_token(&user_id, &api_token)?;
+        let state = app.state::<Desktop>();
+        {
+            let ledger = state.ledger()?;
+            let mut profile = ledger.rpg_profile()?;
+            profile.mode = "habitica".into();
+            profile.habitica_user_id = Some(account.user_id.clone());
+            profile.habitica_username = Some(account.username.clone());
+            profile.day_start_hour = account.day_start;
+            ledger.save_rpg_profile(&profile)?;
+        }
+        let _ = rpg::refresh_cloud_state(&state);
+        let _ = rpg::reconcile(&state);
+        desktop::changed(&app);
+        Ok(account)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn rpg_disconnect(app: AppHandle, state: State<'_, Desktop>) -> LedgerResult<()> {
+    let old_uid = {
+        let ledger = ledger(&state)?;
+        let mut profile = ledger.rpg_profile()?;
+        let uid = profile.habitica_user_id.take();
+        profile.mode = "standalone".into();
+        profile.habitica_username = None;
+        ledger.save_rpg_profile(&profile)?;
+        uid
+    };
+    if let Some(uid) = old_uid {
+        rpg::auth::delete_credentials(&uid);
+    }
+    if let Ok(mut guard) = state.cloud_stats.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = state.party_quest.lock() {
+        *guard = None;
+    }
+    if let Ok(mut guard) = state.cloud_tasks.lock() {
+        guard.clear();
+    }
+    desktop::changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn rpg_set_day_start(app: AppHandle, state: State<'_, Desktop>, hour: u32) -> LedgerResult<()> {
+    update(&app, &state, |ledger| {
+        let mut profile = ledger.rpg_profile()?;
+        profile.day_start_hour = hour.min(12);
+        ledger.save_rpg_profile(&profile)
+    })
+}
+
+#[tauri::command]
+pub fn rpg_set_alloc_strategy(app: AppHandle, state: State<'_, Desktop>, strategy: String) -> LedgerResult<()> {
+    update(&app, &state, |ledger| {
+        let mut profile = ledger.rpg_profile()?;
+        profile.auto_alloc_strategy = strategy;
+        ledger.save_rpg_profile(&profile)
+    })
+}
+
+fn load_bound_creds(state: &Desktop) -> LedgerResult<(String, String)> {
+    let profile = state.ledger()?.rpg_profile()?;
+    if profile.mode != "habitica" {
+        return Err("请先绑定 Habitica 账号。".into());
+    }
+    let uid = profile
+        .habitica_user_id
+        .ok_or_else(|| "未找到已绑定的 Habitica User ID。".to_owned())?;
+    let token = rpg::auth::load_api_token(&uid)?;
+    Ok((uid, token))
+}
+
+#[tauri::command]
+pub async fn rpg_stat_advice(
+    app: AppHandle,
+    strategy: Option<String>,
+    use_llm: Option<bool>,
+) -> LedgerResult<rpg::copilot::StatAllocationAdvice> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        rpg::copilot::recommend_stat_allocation(&state, strategy.as_deref(), use_llm.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_allocate_stats(
+    app: AppHandle,
+    add_str: i64,
+    add_int: i64,
+    add_con: i64,
+    add_per: i64,
+) -> LedgerResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let (uid, token) = load_bound_creds(&state)?;
+        rpg::cloud::allocate_stat_points(&uid, &token, add_str, add_int, add_con, add_per)?;
+        let _ = rpg::refresh_cloud_state(&state);
+        desktop::changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_cast_spell(
+    app: AppHandle,
+    spell_id: String,
+    target_id: Option<String>,
+) -> LedgerResult<rpg::cloud::CastSpellResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let (uid, token) = load_bound_creds(&state)?;
+        let result = rpg::cloud::cast_class_spell(&uid, &token, &spell_id, target_id.as_deref())?;
+        let _ = rpg::refresh_cloud_state(&state);
+        desktop::changed(&app);
+        Ok(result)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_score_cloud_task(
+    app: AppHandle,
+    task_id: String,
+    direction: String,
+) -> LedgerResult<rpg::cloud::ScoreReward> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let (uid, token) = load_bound_creds(&state)?;
+        let reward = rpg::cloud::score_task_direction(&uid, &token, &task_id, &direction)?;
+        let _ = rpg::refresh_cloud_state(&state);
+        desktop::changed(&app);
+        Ok(reward)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_score_checklist(
+    app: AppHandle,
+    task_id: String,
+    item_id: String,
+) -> LedgerResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let (uid, token) = load_bound_creds(&state)?;
+        rpg::cloud::score_checklist_item(&uid, &token, &task_id, &item_id)?;
+        let _ = rpg::refresh_cloud_state(&state);
+        desktop::changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_create_cloud_task(
+    app: AppHandle,
+    text: String,
+    task_type: String,
+    notes: String,
+    priority: f64,
+    attribute: String,
+    weekdays_mask: u32,
+    cost: f64,
+) -> LedgerResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let (uid, token) = load_bound_creds(&state)?;
+        rpg::cloud::create_cloud_task(
+            &uid,
+            &token,
+            &text,
+            &task_type,
+            &notes,
+            priority,
+            &attribute,
+            weekdays_mask,
+            cost,
+        )?;
+        let _ = rpg::refresh_cloud_state(&state);
+        desktop::changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_ai_match_today(app: AppHandle) -> LedgerResult<Vec<rpg::copilot::TaskMatchSuggestion>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        rpg::copilot::ai_match_today_tasks(&state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_sync_now(app: AppHandle) -> LedgerResult<Option<RpgRewardNotice>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let _ = rpg::refresh_cloud_state(&state);
+        let notice = rpg::reconcile(&state)?;
+        desktop::changed(&app);
+        Ok(notice)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn rpg_reconcile(app: AppHandle) -> LedgerResult<Option<RpgRewardNotice>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let notice = rpg::reconcile(&state)?;
+        if notice.is_some() {
+            desktop::changed(&app);
+        }
+        Ok(notice)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn open_habitica_window(app: AppHandle, auto_bind: Option<bool>) -> LedgerResult<()> {
+    desktop::open_habitica_window(&app, auto_bind.unwrap_or(false))
+}
+
+// ── AI one-click reclassification ────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn reclassify_fallback_blocks(
+    app: AppHandle,
+    start_ms: i64,
+    end_ms: i64,
+) -> LedgerResult<usize> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let count = state.reclassify_fallback_blocks(start_ms, end_ms)?;
+        if count > 0 {
+            desktop::changed(&app);
+            desktop::spawn_rpg_reconcile(&app, false);
+        }
+        Ok(count)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+// ── Data backup & export ─────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn export_backup_json(app: AppHandle) -> LedgerResult<Option<String>> {
+    let json = {
+        let state = app.state::<Desktop>();
+        let out = ledger(&state)?.export_backup_json()?;
+        out
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M").to_string();
+    let default_name = format!("focus-ledger-backup-{stamp}.json");
+    let picker_app = app.clone();
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        picker_app
+            .dialog()
+            .file()
+            .set_file_name(&default_name)
+            .add_filter("JSON backup", &["json"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(target) = target else { return Ok(None) };
+    let path = target.into_path().map_err(|error| error.to_string())?;
+    std::fs::write(&path, json).map_err(|error| format!("写入备份文件失败：{error}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn export_blocks_csv(app: AppHandle) -> LedgerResult<Option<String>> {
+    let csv = {
+        let state = app.state::<Desktop>();
+        let out = ledger(&state)?.export_blocks_csv()?;
+        out
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M").to_string();
+    let default_name = format!("focus-ledger-{stamp}.csv");
+    let picker_app = app.clone();
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        picker_app
+            .dialog()
+            .file()
+            .set_file_name(&default_name)
+            .add_filter("CSV spreadsheet", &["csv"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(target) = target else { return Ok(None) };
+    let path = target.into_path().map_err(|error| error.to_string())?;
+    std::fs::write(&path, csv).map_err(|error| format!("写入 CSV 文件失败：{error}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportReport {
+    pub projects: usize,
+    pub blocks: usize,
+}
+
+#[tauri::command]
+pub async fn import_backup_json(app: AppHandle) -> LedgerResult<Option<BackupImportReport>> {
+    let picker_app = app.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        picker_app
+            .dialog()
+            .file()
+            .add_filter("JSON backup", &["json"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(selected) = selected else { return Ok(None) };
+    let path = selected.into_path().map_err(|error| error.to_string())?;
+    let text = std::fs::read_to_string(&path).map_err(|error| format!("读取备份文件失败：{error}"))?;
+    let state = app.state::<Desktop>();
+    let (projects, blocks) = update(&app, &state, |ledger| ledger.import_backup_json(&text))?;
+    Ok(Some(BackupImportReport { projects, blocks }))
+}
+
+#[tauri::command]
+pub fn open_data_dir(state: State<'_, Desktop>) -> LedgerResult<()> {
+    let dir = &state.data_dir;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|error| format!("无法打开数据目录：{error}"))?;
+    }
+    Ok(())
+}
+
+// ── Auto-start & AI Study Persona Nudge ──────────────────────────────────────
+
+#[tauri::command]
+pub async fn set_autostart(app: AppHandle, enabled: bool) -> LedgerResult<bool> {
+    let result = tauri::async_runtime::spawn_blocking(move || nudge::set_autostart(enabled))
+        .await
+        .map_err(|error| error.to_string())??;
+    desktop::changed(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn save_nudge_config(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    config: NudgeConfig,
+) -> LedgerResult<NudgeConfig> {
+    update(&app, &state, |ledger| ledger.save_nudge_config(&config))
+}
+
+#[tauri::command]
+pub async fn trigger_nudge_test(app: AppHandle) -> LedgerResult<NudgePayload> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let running = nudge::is_gogh_running();
+        if let Ok(mut guard) = state.gogh_running.lock() {
+            *guard = running;
+        }
+        let trigger = if running { "manual" } else { "gogh_offline" };
+        let payload = nudge::build_nudge_payload(&state, trigger, running, if running { 0 } else { 75 })?;
+        desktop::show_nudge(&app, payload.clone())?;
+        Ok(payload)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn dismiss_nudge(app: AppHandle, snooze_minutes: Option<u32>) -> LedgerResult<()> {
+    desktop::hide_nudge(&app, snooze_minutes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{sync::{mpsc, Mutex}, thread, time::Duration};
@@ -480,10 +1013,19 @@ mod tests {
                 ledger: Mutex::new(Ledger::open(Path::new(":memory:")).unwrap()),
                 capture: Mutex::new(gogh::Capture::initial()),
                 model: Model::new(PathBuf::new()),
+                data_dir: PathBuf::new(),
                 wallpaper_dir: PathBuf::new(),
                 wallpaper_update: tauri::async_runtime::Mutex::new(()),
                 shortcut: String::new(),
                 completion_block_id: Mutex::new(None),
+                rpg_sync_lock: Mutex::new(()),
+                last_rpg_reward: Mutex::new(None),
+                cloud_stats: Mutex::new(None),
+                party_quest: Mutex::new(None),
+                cloud_tasks: Mutex::new(Vec::new()),
+                latest_nudge: Mutex::new(None),
+                nudge_snooze_until: Mutex::new(0),
+                gogh_running: Mutex::new(false),
             };
             let result = desktop_snapshot(&state).map(|_| state.ledger.try_lock().is_ok());
             send.send(result).unwrap();

@@ -2,8 +2,12 @@ import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
-  adjacentBlocks, localDay, MINUTE, minutesBetween, normalizeHex,
-  type Appearance, type Block, type BlockDraft, type CompletionEdit, type LlmEndpointInfo, type PendingPlacement, type ProjectDraft, type Snapshot, type TimeRules,
+  adjacentBlocks, dayKey, localDay, MINUTE, minutesBetween, normalizeHex,
+  type Appearance, type BackupImportReport, type Block, type BlockDraft, type CastSpellResult,
+  type CompletionEdit, type HabiticaAccount, type LlmEndpointInfo, type NudgeConfig,
+  type NudgePayload, type PendingPlacement, type ProjectContract, type ProjectDraft,
+  type RpgRewardNotice, type RpgSnapshot, type ScoreReward, type Snapshot,
+  type StatAllocationAdvice, type TaskMatchSuggestion, type TimeRules,
 } from './ledger'
 
 export interface ImportReport {
@@ -16,7 +20,10 @@ export const native = isTauri()
 const updatedEvent = 'ledger-updated'
 const cardEvent = 'card-opened'
 const storageKey = 'focus-ledger-preview-v6'
-const browserView = () => new URL(location.href).searchParams.get('view') === 'quick' ? 'quick' : 'main'
+const browserView = () => {
+  const v = new URLSearchParams(location.search).get('view')
+  return v === 'quick' || v === 'nudge' ? v : 'main'
+}
 
 export const windowLabel = native ? getCurrentWindow().label : browserView()
 
@@ -24,6 +31,50 @@ type BrowserSnapshot = Snapshot & {
   nextBlockId?: number
   nextPendingId?: number
   queuedIntervals?: string[]
+}
+
+function defaultRpg(): RpgSnapshot {
+  return {
+    profile: {
+      mode: 'standalone',
+      habiticaUserId: null,
+      habiticaUsername: null,
+      dayStartHour: 4,
+      hp: 50,
+      maxHp: 50,
+      exp: 35,
+      toNextLevel: 150,
+      gp: 12.5,
+      lvl: 1,
+      activeBossKey: 'boss_procrastination_dragon',
+      activeBossName: '拖延古龙',
+      bossHp: 240,
+      bossMaxHp: 300,
+      lastCronDate: dayKey(new Date()),
+      autoAllocStrategy: 'manual',
+    },
+    contracts: [],
+    logicalDate: dayKey(new Date()),
+    todayMinutes: {},
+    totalMinutes: {},
+    completedDailyIds: [],
+    completedTodoIds: [],
+    companion: {
+      key: 'amber-owl',
+      name: '琥珀书枭',
+      title: '夜读守望者',
+      unlockedCount: 1,
+      totalCount: 4,
+      growthPercent: 23,
+    },
+    cloudStats: null,
+    partyQuest: null,
+    cloudTasks: [],
+    spells: [],
+    statAdvice: null,
+    lastReward: null,
+    pendingCloudSync: 0,
+  }
 }
 
 /** Empty state for a fresh browser preview: no invented gogh records. */
@@ -40,6 +91,19 @@ function emptySnapshot(): BrowserSnapshot {
     model: { state: 'off' },
     timeRules: { enabled: false, night: null, morning: null, afternoon: null, evening: null },
     completionBlockId: null,
+    rpg: defaultRpg(),
+    autostartEnabled: false,
+    nudgeConfig: {
+      enabled: false,
+      persona: 'sarcastic',
+      customPrompt: '',
+      idleMinutes: 45,
+      goghOfflineMinutes: 60,
+      quietStart: 23,
+      quietEnd: 8,
+    },
+    latestNudge: null,
+    goghRunning: false,
   }
 }
 
@@ -121,6 +185,49 @@ function fixture(): BrowserSnapshot {
     capture: { state: 'preview', detail: '演示数据（?demo=1）：非真实记录' },
     model: { state: 'ready' },
     goghPresets: ['高等数学', '线性代数', '背单词', '论文', '代码', '编程', '运动', '阅读'],
+    rpg: {
+      ...defaultRpg(),
+      profile: {
+        ...defaultRpg().profile,
+        lvl: 6,
+        hp: 46,
+        maxHp: 50,
+        exp: 185,
+        toNextLevel: 260,
+        gp: 64.5,
+        activeBossKey: 'boss_procrastination_dragon',
+        activeBossName: '拖延古龙',
+        bossHp: 178,
+        bossMaxHp: 300,
+      },
+      companion: {
+        key: 'pine-fox',
+        name: '松烟赤狐',
+        title: '灵思伴读',
+        unlockedCount: 2,
+        totalCount: 4,
+        growthPercent: 71,
+      },
+      contracts: [
+        { projectId: 1, contractType: 'daily', targetMinutes: 120, difficulty: 1.5, weekdaysMask: 127, attribute: 'int', boundTaskId: null, boundTaskText: null, chunkMinutes: 25 },
+        { projectId: 2, contractType: 'habit', targetMinutes: 30, difficulty: 1, weekdaysMask: 127, attribute: 'int', boundTaskId: null, boundTaskText: null, chunkMinutes: 25 },
+        { projectId: 3, contractType: 'daily', targetMinutes: 120, difficulty: 2, weekdaysMask: 31, attribute: 'int', boundTaskId: null, boundTaskText: null, chunkMinutes: 25 },
+        { projectId: 5, contractType: 'habit', targetMinutes: 60, difficulty: 1.5, weekdaysMask: 127, attribute: 'int', boundTaskId: null, boundTaskText: null, chunkMinutes: 25 },
+        { projectId: 6, contractType: 'todo', targetMinutes: 300, difficulty: 1.5, weekdaysMask: 127, attribute: 'per', boundTaskId: null, boundTaskText: null, chunkMinutes: 25 },
+      ],
+      todayMinutes: { '1': 170, '2': 40, '3': 170, '5': 90, '6': 45 },
+      totalMinutes: { '1': 1240, '2': 520, '3': 1680, '5': 840, '6': 210 },
+      completedDailyIds: [1, 3],
+    },
+    nudgeConfig: {
+      enabled: true,
+      persona: 'sarcastic',
+      customPrompt: '',
+      idleMinutes: 45,
+      goghOfflineMinutes: 60,
+      quietStart: 23,
+      quietEnd: 8,
+    },
   }
 }
 
@@ -416,13 +523,174 @@ export const bridge = {
     })
     return { intervals: imported, dailyTotals: 0, updated: 0 }
   },
+  // ── RPG & Habitica ────────────────────────────────────────────────────────
+  saveProjectContract: async (contract: ProjectContract): Promise<ProjectContract> => native
+    ? invoke<ProjectContract>('save_project_contract', { contract })
+    : browserEdit((snapshot) => {
+      const rpg = snapshot.rpg ??= defaultRpg()
+      const idx = rpg.contracts.findIndex((item) => item.projectId === contract.projectId)
+      if (idx >= 0) rpg.contracts[idx] = contract
+      else rpg.contracts.push(contract)
+      return contract
+    }),
+  rpgLoginPassword: async (username: string, password: string): Promise<HabiticaAccount> => {
+    if (native) return invoke<HabiticaAccount>('rpg_login_password', { username, password })
+    throw new Error('Habitica 账号绑定仅在桌面端可用。')
+  },
+  rpgBindToken: async (userId: string, apiToken: string): Promise<HabiticaAccount> => {
+    if (native) return invoke<HabiticaAccount>('rpg_bind_token', { userId, apiToken })
+    throw new Error('Habitica Token 绑定仅在桌面端可用。')
+  },
+  rpgDisconnect: async (): Promise<void> => native
+    ? invoke<void>('rpg_disconnect')
+    : browserEdit((snapshot) => {
+      const rpg = snapshot.rpg ??= defaultRpg()
+      rpg.profile.mode = 'standalone'
+      rpg.profile.habiticaUserId = null
+      rpg.profile.habiticaUsername = null
+    }),
+  rpgSetDayStart: async (hour: number): Promise<void> => native
+    ? invoke<void>('rpg_set_day_start', { hour })
+    : browserEdit((snapshot) => {
+      const rpg = snapshot.rpg ??= defaultRpg()
+      rpg.profile.dayStartHour = Math.max(0, Math.min(12, hour))
+    }),
+  rpgSetAllocStrategy: async (strategy: string): Promise<void> => native
+    ? invoke<void>('rpg_set_alloc_strategy', { strategy })
+    : browserEdit((snapshot) => {
+      const rpg = snapshot.rpg ??= defaultRpg()
+      rpg.profile.autoAllocStrategy = strategy
+    }),
+  rpgStatAdvice: async (strategy?: string, useLlm = false): Promise<StatAllocationAdvice> => {
+    if (native) return invoke<StatAllocationAdvice>('rpg_stat_advice', { strategy: strategy ?? null, useLlm })
+    throw new Error('属性加点军师仅在桌面端绑定 Habitica 后可用。')
+  },
+  rpgAllocateStats: async (addStr: number, addInt: number, addCon: number, addPer: number): Promise<void> => {
+    if (native) return invoke<void>('rpg_allocate_stats', { addStr, addInt, addCon, addPer })
+    throw new Error('属性加点仅在桌面端可用。')
+  },
+  rpgCastSpell: async (spellId: string, targetId?: string | null): Promise<CastSpellResult> => {
+    if (native) return invoke<CastSpellResult>('rpg_cast_spell', { spellId, targetId: targetId ?? null })
+    throw new Error('职业技能施放仅在桌面端可用。')
+  },
+  rpgScoreCloudTask: async (taskId: string, direction: 'up' | 'down' = 'up'): Promise<ScoreReward> => {
+    if (native) return invoke<ScoreReward>('rpg_score_cloud_task', { taskId, direction })
+    throw new Error('云端打卡仅在桌面端可用。')
+  },
+  rpgScoreChecklist: async (taskId: string, itemId: string): Promise<void> => {
+    if (native) return invoke<void>('rpg_score_checklist', { taskId, itemId })
+    throw new Error('勾选子清单仅在桌面端可用。')
+  },
+  rpgCreateCloudTask: async (draft: {
+    text: string
+    taskType: 'habit' | 'daily' | 'todo' | 'reward'
+    notes: string
+    priority: number
+    attribute: string
+    weekdaysMask: number
+    cost: number
+  }): Promise<void> => {
+    if (native) return invoke<void>('rpg_create_cloud_task', draft)
+    throw new Error('新建云端任务仅在桌面端可用。')
+  },
+  rpgAiMatchToday: async (): Promise<TaskMatchSuggestion[]> => {
+    if (native) return invoke<TaskMatchSuggestion[]>('rpg_ai_match_today')
+    return []
+  },
+  rpgSyncNow: async (): Promise<RpgRewardNotice | null> => native
+    ? invoke<RpgRewardNotice | null>('rpg_sync_now')
+    : null,
+  rpgReconcile: async (): Promise<RpgRewardNotice | null> => native
+    ? invoke<RpgRewardNotice | null>('rpg_reconcile')
+    : null,
+  openHabiticaWindow: async (autoBind = false): Promise<void> => {
+    if (native) return invoke<void>('open_habitica_window', { autoBind })
+    window.open('https://habitica.com', '_blank', 'noopener,noreferrer')
+  },
+  // ── AI one-click reclassification ─────────────────────────────────────────
+  reclassifyFallbackBlocks: async (startMs: number, endMs: number): Promise<number> => native
+    ? invoke<number>('reclassify_fallback_blocks', { startMs, endMs })
+    : 0,
+  // ── Data backup & export ──────────────────────────────────────────────────
+  exportBackupJson: async (): Promise<string | null> => {
+    if (native) return invoke<string | null>('export_backup_json')
+    const blob = new Blob([JSON.stringify(browserSnapshot(), null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `focus-ledger-backup-${dayKey(new Date())}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    return a.download
+  },
+  exportBlocksCsv: async (): Promise<string | null> => {
+    if (native) return invoke<string | null>('export_blocks_csv')
+    return null
+  },
+  importBackupJson: async (): Promise<BackupImportReport | null> => {
+    if (native) return invoke<BackupImportReport | null>('import_backup_json')
+    throw new Error('JSON 备份导入请在桌面端使用。')
+  },
+  openDataDir: async (): Promise<void> => {
+    if (native) return invoke<void>('open_data_dir')
+  },
+  // ── Auto-start & AI Study Persona Nudge ───────────────────────────────────
+  setAutostart: async (enabled: boolean): Promise<boolean> => native
+    ? invoke<boolean>('set_autostart', { enabled })
+    : browserEdit((snapshot) => {
+      snapshot.autostartEnabled = enabled
+      return enabled
+    }),
+  saveNudgeConfig: async (config: NudgeConfig): Promise<NudgeConfig> => native
+    ? invoke<NudgeConfig>('save_nudge_config', { config })
+    : browserEdit((snapshot) => {
+      snapshot.nudgeConfig = config
+      return config
+    }),
+  triggerNudgeTest: async (): Promise<NudgePayload> => {
+    if (native) return invoke<NudgePayload>('trigger_nudge_test')
+    return {
+      id: Date.now(),
+      persona: 'sarcastic',
+      personaLabel: '毒舌督学',
+      triggerKind: 'manual',
+      title: '杂鱼，gogh 都要积灰了！',
+      message: '不会吧，已经 60 分钟没专注了，数学还差 90 分钟呢，快滚去打开 gogh！',
+      goghRunning: false,
+      idleMinutes: 60,
+      todayMinutes: 28,
+      targetGaps: [],
+      usedLlm: false,
+    }
+  },
+  dismissNudge: async (snoozeMinutes?: number): Promise<void> => {
+    if (native) return invoke<void>('dismiss_nudge', { snoozeMinutes: snoozeMinutes ?? null })
+  },
 }
 
-export async function subscribeLedger(onUpdate: () => void, onCardOpened?: () => void, onCardHidden?: () => void) {
+export async function subscribeNudge(
+  onOpened: (payload: NudgePayload) => void,
+  onHidden: () => void,
+) {
+  if (!native) return () => {}
+  const stops = [
+    await listen<NudgePayload>('nudge-opened', (event) => onOpened(event.payload)),
+    await listen('nudge-hidden', onHidden),
+  ]
+  return () => stops.forEach((stop) => stop())
+}
+
+export async function subscribeLedger(
+  onUpdate: () => void,
+  onCardOpened?: () => void,
+  onCardHidden?: () => void,
+  onRpgReward?: (notice: RpgRewardNotice) => void,
+) {
   if (native) {
     const stops = [await listen(updatedEvent, onUpdate)]
     if (onCardOpened) stops.push(await listen(cardEvent, onCardOpened))
     if (onCardHidden) stops.push(await listen('card-hidden', onCardHidden))
+    if (onRpgReward) stops.push(await listen<RpgRewardNotice>('rpg-reward', (event) => onRpgReward(event.payload)))
     return () => stops.forEach((stop) => stop())
   }
 

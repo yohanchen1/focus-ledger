@@ -289,6 +289,27 @@ body:has(.quick-app) {
   transform-origin: left center;
 }
 
+.quick-hud-reward {
+  position: absolute;
+  inset: auto 8px 4px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid rgb(232 177 92 / 42%);
+  border-radius: 7px;
+  background: rgb(20 28 23 / 95%);
+  color: #f6d89e;
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: quick-hud-arrive 180ms ease both;
+}
+.quick-hud-reward svg { width: 12px; height: 12px; flex: none; color: #f3c076; }
+.quick-hud-reward span { overflow: hidden; text-overflow: ellipsis; }
+
 @keyframes quick-hud-arrive {
   from { opacity: 0; transform: translateX(4px); }
   to { opacity: 1; transform: translateX(0); }

@@ -1,8 +1,8 @@
-import { CalendarCheck, CalendarDays, Check, Pencil, Timer, X } from 'lucide-react'
+import { CalendarCheck, CalendarDays, Check, Pencil, Sparkles, Timer, X } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { bridge } from './bridge'
 import { t } from './i18n'
-import { clock, errorMessage, MINUTE, minuteNow, minutesBetween, normalizeHex, projectColor, type Block, type Project, type Snapshot } from './ledger'
+import { clock, errorMessage, MINUTE, minuteNow, minutesBetween, normalizeHex, projectColor, type Block, type Project, type RpgRewardNotice, type Snapshot } from './ledger'
 import { Button } from './ui'
 import './quick.css'
 
@@ -15,13 +15,18 @@ const CHIP_LIMIT = 5
 
 type CompletionPatch = Omit<Parameters<typeof bridge.updateCompletedBlock>[0], 'id'>
 
-export function QuickCard({ snapshot }: { snapshot: Snapshot }) {
+export function QuickCard({ snapshot, reward }: { snapshot: Snapshot; reward?: RpgRewardNotice | null }) {
   const completionId = snapshot.completionBlockId ?? null
   const completion = snapshot.blocks.find((block) => block.id === completionId)
-  return <QuickHud key={completionId ?? 'manual'} completionId={completionId} completion={completion} projects={snapshot.projects} />
+  return <QuickHud key={completionId ?? 'manual'} completionId={completionId} completion={completion} projects={snapshot.projects} reward={reward} />
 }
 
-function QuickHud({ completionId, completion, projects }: { completionId: number | null; completion?: Block; projects: Project[] }) {
+function QuickHud({ completionId, completion, projects, reward }: {
+  completionId: number | null
+  completion?: Block
+  projects: Project[]
+  reward?: RpgRewardNotice | null
+}) {
   const card = useRef<HTMLElement>(null)
   const noteInput = useRef<HTMLInputElement>(null)
   const progress = useRef<HTMLDivElement>(null)
@@ -43,6 +48,16 @@ function QuickHud({ completionId, completion, projects }: { completionId: number
   const [error, setError] = useState('')
   const [manualEnd] = useState(minuteNow)
   const [manualMinutes, setManualMinutes] = useState(DEFAULT_MINUTES)
+  const [bannerReward, setBannerReward] = useState<RpgRewardNotice | null>(null)
+  const seenRewardId = useRef<number | null>(reward?.id ?? null)
+
+  useEffect(() => {
+    if (!reward || reward.id === seenRewardId.current) return
+    seenRewardId.current = reward.id
+    setBannerReward(reward)
+    const timer = window.setTimeout(() => setBannerReward(null), 2600)
+    return () => window.clearTimeout(timer)
+  }, [reward])
 
   const block = completionId === null ? savedBlock : completion && (savedBlock ?? completion)
   const manual = completionId === null && !block
@@ -68,6 +83,21 @@ function QuickHud({ completionId, completion, projects }: { completionId: number
     closing.current = true
     setDismissing(true)
     await writeTail.current
+    if (!mounted.current) return
+    // Reconcile RPG contracts right after user confirms/dismisses so any triggered
+    // daily completion or 25m combo slides out its 2.2s battle banner before hiding.
+    if (block) {
+      try {
+        const settled = await bridge.rpgReconcile()
+        if (settled && mounted.current) {
+          seenRewardId.current = settled.id
+          setBannerReward(settled)
+          await new Promise((resolve) => window.setTimeout(resolve, 2200))
+        }
+      } catch {
+        // Ignore offline/transient errors when closing the HUD.
+      }
+    }
     if (!mounted.current) return
     try {
       await bridge.hideCard()
@@ -355,6 +385,12 @@ function QuickHud({ completionId, completion, projects }: { completionId: number
           {!hasInterval && <Button size="sm" variant="ghost" onClick={() => void close(true)} disabled={dismissing}><CalendarDays /> {t('打开日历')}</Button>}
         </div>
 
+        {bannerReward && (
+          <div className="quick-hud-reward" role="status">
+            <Sparkles aria-hidden="true" />
+            <span><strong>{bannerReward.headline}</strong> {bannerReward.detail}</span>
+          </div>
+        )}
         {showCountdown && <div className="quick-hud-progress" aria-hidden="true"><div ref={progress} /></div>}
       </section>
     </main>

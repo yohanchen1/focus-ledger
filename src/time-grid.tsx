@@ -92,7 +92,7 @@ function eventPalette(hex: string) {
  * column-packing: a label-colliding neighbour joins the cluster as a side-by-side
  * column instead of stacking underneath.
  */
-const LABEL_FOOTPRINT_MS = 15 * 60_000
+const LABEL_FOOTPRINT_MS = 20 * 60_000
 
 function occupiedEnd(event: GridEvent) {
   const duration = event.block.endMs - event.block.startMs
@@ -101,11 +101,25 @@ function occupiedEnd(event: GridEvent) {
     : event.block.endMs
 }
 
+interface PlacedEvent {
+  leftFrac: number
+  widthFrac: number
+  zIndex: number
+  cascaded: boolean
+}
+
 function layoutOverlaps(events: GridEvent[]) {
-  const sorted = events.slice().sort((a, b) => a.block.startMs - b.block.startMs || a.block.id - b.block.id)
-  const placed = new Map<number, { column: number; total: number }>()
+  const sorted = events.slice().sort((a, b) =>
+    a.block.startMs - b.block.startMs
+    || (b.block.endMs - b.block.startMs) - (a.block.endMs - a.block.startMs)
+    || a.block.id - b.block.id,
+  )
+  const placed = new Map<number, PlacedEvent>()
   let cluster: GridEvent[] = []
   let clusterEnd = Number.NEGATIVE_INFINITY
+
+  const overlapsVisually = (a: GridEvent, b: GridEvent) =>
+    occupiedEnd(a) > b.block.startMs && occupiedEnd(b) > a.block.startMs
 
   const flush = () => {
     if (cluster.length === 0) return
@@ -121,8 +135,51 @@ function layoutOverlaps(events: GridEvent[]) {
       }
       columnOf.set(event.block.id, column)
     }
+
+    const total = columns.length
     for (const event of cluster) {
-      placed.set(event.block.id, { column: columnOf.get(event.block.id) ?? 0, total: columns.length })
+      const col = columnOf.get(event.block.id) ?? 0
+      if (total === 1) {
+        placed.set(event.block.id, { leftFrac: 0, widthFrac: 1, zIndex: 1, cascaded: false })
+        continue
+      }
+
+      // Expand into empty right columns that have no visually overlapping event.
+      let span = 1
+      while (col + span < total && !columns[col + span].some((other) => overlapsVisually(event, other))) {
+        span += 1
+      }
+
+      // origin-space/event-calendar & Notion Calendar cascading overlap:
+      // when 2 blocks overlap and the right block starts strictly later (>= 1 min),
+      // give the background card 88% width and cascade the foreground card from 28%
+      // with 72% width (~105px in Week view) so neither title nor time gets truncated.
+      if (total === 2 && span === 1) {
+        if (col === 1) {
+          const leftNeighbors = columns[0].filter((other) => overlapsVisually(event, other))
+          const isStaggered = leftNeighbors.length > 0
+            && leftNeighbors.every((other) => event.block.startMs >= other.block.startMs + MINUTE)
+          if (isStaggered) {
+            placed.set(event.block.id, { leftFrac: 0.28, widthFrac: 0.72, zIndex: 2, cascaded: true })
+            continue
+          }
+        } else if (col === 0) {
+          const rightNeighbors = columns[1].filter((other) => overlapsVisually(event, other))
+          const isParentOfStaggered = rightNeighbors.length > 0
+            && rightNeighbors.every((other) => other.block.startMs >= event.block.startMs + MINUTE)
+          if (isParentOfStaggered) {
+            placed.set(event.block.id, { leftFrac: 0, widthFrac: 0.88, zIndex: 1, cascaded: false })
+            continue
+          }
+        }
+      }
+
+      placed.set(event.block.id, {
+        leftFrac: col / total,
+        widthFrac: span / total,
+        zIndex: 1 + col,
+        cascaded: false,
+      })
     }
     cluster = []
   }
@@ -419,23 +476,24 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
           ))}
           {events.map((event) => {
             const entry = layout.get(event.block.id)
-            const column = entry?.column ?? 0
-            const total = entry?.total ?? 1
+            const leftFrac = entry?.leftFrac ?? 0
+            const widthFrac = entry?.widthFrac ?? 1
+            const zIndex = entry?.zIndex ?? 1
+            const cascaded = entry?.cascaded ?? false
             const active = preview?.blockId === event.block.id
             const startMs = active ? preview.startMs : event.block.startMs
             const endMs = active ? preview.endMs : event.block.endMs
             const dayIndex = active ? preview.dayIndex : dayStarts.indexOf(localDay(new Date(startMs)).getTime())
             const top = (startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE
-            // Keep the block proportional. A tall minimum made several one-minute
-            // sessions in the same half hour overlap each other, so the floor is small;
-            // the name still shows on a label that overflows the sliver, and the
-            // cluster layout keeps neighbouring short labels apart.
             const rawHeight = (endMs - startMs) / 60_000 * PX_PER_MINUTE
-            const height = Math.max(7, rawHeight)
-            const sliver = height < 16
+            // Notion Calendar style: floor very short sessions to an 18px glass pill and
+            // trim 1px off the bottom so back-to-back sessions keep a crisp hairline gap.
+            const height = Math.max(18, rawHeight - 1)
+            const sliver = rawHeight < 21
             const palette = eventPalette(event.color)
-            // Under ~40px there is no room for two lines, so the block goes single-line.
-            const compact = height < 40
+            // Under 38px switch to single-line [Title start]; >= 52px allow 2-line title wrap.
+            const compact = height < 38
+            const tall = height >= 52
             return (
               <div
                 key={event.block.id}
@@ -443,22 +501,27 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                 data-block-id={event.block.id}
                 data-dragging={active || undefined}
                 data-compact={compact || undefined}
+                data-tall={tall || undefined}
                 data-sliver={sliver || undefined}
+                data-cascaded={cascaded || undefined}
                 title={`${event.title} ${clock(startMs)}–${clock(endMs)}`}
                 role="button"
                 tabIndex={0}
                 aria-label={`${event.title} ${clock(startMs)}–${clock(endMs)}`}
                 style={{
-                  left: `calc((100% / ${days.length}) * ${dayIndex + column / total} + 2px)`,
-                  width: `calc((100% / ${days.length}) / ${total} - 4px)`,
+                  left: `calc((100% / ${days.length}) * ${dayIndex + leftFrac} + 2px)`,
+                  width: `calc((100% / ${days.length}) * ${widthFrac} - 4px)`,
                   transform: `translate3d(0, ${top}px, 0)`,
                   height,
+                  zIndex: active ? 5 : zIndex,
                   // Plain rgba: the relative-colour syntax is unreliable in WebView2.
-                  background: palette.tint,
+                  background: cascaded ? `linear-gradient(${palette.tint}, ${palette.tint}), rgb(14 20 18 / 92%)` : palette.tint,
                   borderColor: palette.border,
                   borderLeftColor: palette.accent,
                   ['--event-accent' as string]: palette.accent,
-                  ['--event-tint-hover' as string]: palette.tintHover,
+                  ['--event-tint-hover' as string]: cascaded
+                    ? `linear-gradient(${palette.tintHover}, ${palette.tintHover}), rgb(14 20 18 / 94%)`
+                    : palette.tintHover,
                   ['--event-border-hover' as string]: palette.borderHover,
                 } as CSSProperties}
                 onPointerDown={(pointerEvent) => {
@@ -478,9 +541,13 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                   }
                 }}
               >
-                <span className="grid-event-time">{clock(startMs)}–{clock(endMs)}</span>
-                <strong>{event.title}</strong>
-                {event.note && <span className="grid-event-note">{event.note}</span>}
+                <span className="grid-event-body">
+                  <strong>{event.title}</strong>
+                  <span className="grid-event-time">
+                    {compact && days.length > 1 ? clock(startMs) : `${clock(startMs)}–${clock(endMs)}`}
+                  </span>
+                  {event.note && <span className="grid-event-note">{event.note}</span>}
+                </span>
                 <span className="grid-resizer grid-resizer-start" data-resize="start" />
                 <span className="grid-resizer grid-resizer-end" data-resize="end" />
               </div>

@@ -113,6 +113,304 @@ export interface DailyTotal {
 
 }
 
+export interface RpgProfile {
+  mode: 'standalone' | 'habitica'
+  habiticaUserId: string | null
+  habiticaUsername: string | null
+  dayStartHour: number
+  hp: number
+  maxHp: number
+  exp: number
+  toNextLevel: number
+  gp: number
+  lvl: number
+  activeBossKey: string
+  activeBossName: string
+  bossHp: number
+  bossMaxHp: number
+  lastCronDate: string | null
+  autoAllocStrategy: 'manual' | 'mage_int' | 'boss_str' | 'survivor_con' | 'focus_mirror' | string
+}
+
+export type RpgAttribute = 'str' | 'int' | 'con' | 'per'
+
+export interface ProjectContract {
+  projectId: number
+  contractType: 'daily' | 'habit' | 'todo' | 'elective' | 'none'
+  targetMinutes: number
+  difficulty: number
+  weekdaysMask: number
+  cloudAlias?: string | null
+  attribute: RpgAttribute | string
+  boundTaskId?: string | null
+  boundTaskText?: string | null
+  chunkMinutes: number
+}
+
+export interface NamedCount {
+  key: string
+  count: number
+}
+
+export interface CompanionStatus {
+  key: string
+  name: string
+  title: string
+  unlockedCount: number
+  totalCount: number
+  growthPercent: number
+}
+
+export interface AvatarLook {
+  size: string
+  skin: string
+  shirt: string
+  chair: string | null
+  background: string | null
+  sleep: boolean
+  useCostume: boolean
+  hairColor: string
+  hairBase: number
+  hairBangs: number
+  hairMustache: number
+  hairBeard: number
+  hairFlower: number
+  armor: string | null
+  head: string | null
+  headAccessory: string | null
+  eyewear: string | null
+  body: string | null
+  back: string | null
+  weapon: string | null
+  shield: string | null
+  currentPet: string | null
+  currentMount: string | null
+  visualBuff: string | null
+}
+
+export interface CloudUserStats {
+  username: string
+  className: string
+  hp: number
+  maxHp: number
+  mp: number
+  maxMp: number
+  exp: number
+  toNextLevel: number
+  gp: number
+  gems: number
+  lvl: number
+  dayStart: number
+  currentPet: string | null
+  currentMount: string | null
+  petCount: number
+  mountCount: number
+  eggCount: number
+  potionCount: number
+  foodCount: number
+  ownedPets: string[]
+  eggs: NamedCount[]
+  avatar: AvatarLook
+  points: number
+  statStr: number
+  statInt: number
+  statCon: number
+  statPer: number
+  buffStr: number
+  buffInt: number
+  buffCon: number
+  buffPer: number
+  autoAllocate: boolean
+}
+
+export interface CloudChecklistItem {
+  id: string
+  text: string
+  completed: boolean
+}
+
+export interface CloudTask {
+  id: string
+  alias: string | null
+  taskType: 'habit' | 'daily' | 'todo' | 'reward' | string
+  text: string
+  notes: string
+  priority: number
+  attribute: string
+  value: number
+  completed: boolean
+  isDue: boolean
+  streak: number
+  up: boolean
+  down: boolean
+  counterUp: number
+  counterDown: number
+  date: string | null
+  cost: number
+  checklist: CloudChecklistItem[]
+}
+
+export interface ClassSpellInfo {
+  id: string
+  name: string
+  mana: number
+  unlockLevel: number
+  targetType: 'task' | 'party' | 'self' | string
+  description: string
+  unlocked: boolean
+  canCast: boolean
+  recommended: boolean
+  recommendReason: string | null
+  suggestedTargetId: string | null
+  suggestedTargetText: string | null
+}
+
+export interface StatAllocationAdvice {
+  availablePoints: number
+  strategy: string
+  addStr: number
+  addInt: number
+  addCon: number
+  addPer: number
+  rationale: string
+  focusAttrMinutes: Record<string, number>
+  usedLlm: boolean
+}
+
+export interface TaskMatchSuggestion {
+  taskId: string
+  taskType: string
+  taskText: string
+  checklistItemId: string | null
+  checklistText: string | null
+  reason: string
+  confidence: number
+}
+
+export interface CastSpellResult {
+  mp: number
+  hp: number
+  exp: number
+  gp: number
+  bossDmg: number
+  message: string
+}
+
+export interface ScoreReward {
+  hp: number
+  exp: number
+  gp: number
+  lvl: number
+  questDmg: number
+  dropDialog: string | null
+}
+
+export interface PartyMemberDamage {
+  name: string
+  className: string
+  lvl: number
+  hp: number
+  maxHp: number
+  mp: number
+  maxMp: number
+  pendingDamage: number
+  currentPet: string | null
+  currentMount: string | null
+  avatar: AvatarLook
+}
+
+export interface PartyQuestInfo {
+  partyName: string
+  questKey: string | null
+  bossHp: number | null
+  bossRage: number | null
+  active: boolean
+  memberCount: number
+  members: PartyMemberDamage[]
+}
+
+export interface RpgRewardNotice {
+  id: number
+  headline: string
+  detail: string
+  bossDmg: number
+  dropDialog: string | null
+  isCloud: boolean
+}
+
+export interface RpgSnapshot {
+  profile: RpgProfile
+  contracts: ProjectContract[]
+  logicalDate: string
+  todayMinutes: Record<string, number>
+  totalMinutes: Record<string, number>
+  completedDailyIds: number[]
+  completedTodoIds: number[]
+  companion: CompanionStatus
+  cloudStats: CloudUserStats | null
+  partyQuest: PartyQuestInfo | null
+  cloudTasks: CloudTask[]
+  spells: ClassSpellInfo[]
+  statAdvice: StatAllocationAdvice | null
+  lastReward: RpgRewardNotice | null
+  pendingCloudSync: number
+}
+
+export interface HabiticaAccount {
+  userId: string
+  username: string
+  dayStart: number
+}
+
+export interface BackupImportReport {
+  projects: number
+  blocks: number
+}
+
+export interface UpdaterController {
+  appVersion: string
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'installing' | 'up-to-date' | 'error'
+  availableVersion: string | null
+  notes: string | null
+  progress: number | null
+  message: string
+  checkNow: (silent?: boolean) => Promise<void>
+  installNow: () => Promise<void>
+}
+
+export interface NudgeConfig {
+  enabled: boolean
+  persona: 'sarcastic' | 'drill' | 'gentle' | 'tactician' | 'custom' | string
+  customPrompt: string
+  idleMinutes: number
+  goghOfflineMinutes: number
+  quietStart: number
+  quietEnd: number
+}
+
+export interface TargetGap {
+  projectId: number
+  projectName: string
+  contractType: string
+  doneMinutes: number
+  targetMinutes: number
+  remainingMinutes: number
+}
+
+export interface NudgePayload {
+  id: number
+  persona: string
+  personaLabel: string
+  triggerKind: string
+  title: string
+  message: string
+  goghRunning: boolean
+  idleMinutes: number
+  todayMinutes: number
+  targetGaps: TargetGap[]
+  usedLlm: boolean
+}
+
 export interface Snapshot {
   projects: Project[]
   blocks: Block[]
@@ -132,6 +430,16 @@ export interface Snapshot {
   goghPresets?: string[]
   /** The calendar block shown in the completion card. */
   completionBlockId?: number | null
+  /** Dual-engine RPG + Habitica snapshot. */
+  rpg?: RpgSnapshot
+  /** Registry-free Windows startup shortcut status. */
+  autostartEnabled?: boolean
+  /** AI study persona nudge settings. */
+  nudgeConfig?: NudgeConfig
+  /** Latest generated nudge payload for the floating nudge window. */
+  latestNudge?: NudgePayload | null
+  /** Live detection of whether gogh is currently running. */
+  goghRunning?: boolean
 }
 
 
@@ -278,34 +586,129 @@ export function projectTotals(blocks: Block[]) {
 
 }
 
-export function formatDailySummary(day: Date, blocks: Block[], projects: Project[]) {
-  const start = localDay(day)
-  const endMs = nextDay(start).getTime()
-  const clipped = clipBlocks(blocks, start.getTime(), endMs)
+export type SummaryPeriod = 'day' | 'week' | 'month' | 'year' | 'custom'
+
+function formatBlockLine(block: Block, dayEndMs: number, projectName: (id: number | null) => string) {
+  const end = block.endMs >= dayEndMs ? '24:00' : clock(block.endMs)
+  const project = projectName(block.projectId)
+  // The gogh timer name is a finer label than the project: a block may be unassigned
+  // while its timer clearly said 数学. Keep it whenever it adds information.
+  const source = block.sourceName?.trim()
+  const label = source && source !== project ? `${project}（gogh：${source}）` : project
+  const lines = [`- ${clock(block.startMs)}–${end} · ${label} · ${humanMinutes(minutesBetween(block.startMs, block.endMs))}`]
+  const note = block.note.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim()
+  if (note) lines.push(`  备注：${note}`)
+  return lines.join('\n')
+}
+
+export function formatPeriodSummary(
+  view: SummaryPeriod,
+  start: Date,
+  end: Date,
+  blocks: Block[],
+  projects: Project[],
+) {
+  const startDay = localDay(start)
+  const endDay = localDay(end)
+  const startMs = startDay.getTime()
+  const endMs = endDay.getTime()
+  const clipped = clipBlocks(blocks, startMs, endMs)
   const names = new Map(projects.map((project) => [project.id, project.name]))
   const projectName = (id: number | null) => id === null ? '未分类' : names.get(id) ?? '未分类'
   const totalMinutes = clipped.reduce((sum, block) => sum + minutesBetween(block.startMs, block.endMs), 0)
-  const rows = clipped.map((block) => {
-    const end = block.endMs >= endMs ? '24:00' : clock(block.endMs)
-    const project = projectName(block.projectId)
-    // The gogh timer name is a finer label than the project: a block may be unassigned
-    // while its timer clearly said 数学. Keep it whenever it adds information.
-    const source = block.sourceName?.trim()
-    const label = source && source !== project ? `${project}（gogh：${source}）` : project
-    const lines = [`- ${clock(block.startMs)}–${end} · ${label} · ${humanMinutes(minutesBetween(block.startMs, block.endMs))}`]
-    const note = block.note.replace(/\s*[\r\n\u2028\u2029]+\s*/g, ' ').trim()
-    if (note) lines.push(`  备注：${note}`)
-    return lines.join('\n')
-  })
-  const totals = Array.from(projectTotals(clipped), ([id, minutes]) => `- ${projectName(id)}：${humanMinutes(minutes)}`)
+
+  if (view === 'day') {
+    const rows = clipped.map((block) => formatBlockLine(block, endMs, projectName))
+    const totals = Array.from(projectTotals(clipped), ([id, minutes]) => `- ${projectName(id)}：${humanMinutes(minutes)}`)
+    return [
+      `# ${dayKey(startDay)} 专注日报`,
+      '',
+      `**总专注时长**：${humanMinutes(totalMinutes)}（共 ${clipped.length} 个时段）`,
+      '',
+      ...(rows.length ? ['## 时段明细', ...rows] : ['当日暂无专注时段。']),
+      ...(totals.length ? ['', '## 项目汇总', ...totals] : []),
+    ].join('\n').trimEnd()
+  }
+
+  const totals = Array.from(projectTotals(clipped))
+    .sort((a, b) => b[1] - a[1])
+    .map(([id, minutes]) => `- ${projectName(id)}：${humanMinutes(minutes)}`)
+
+  if (view === 'year') {
+    const year = startDay.getFullYear()
+    let activeDays = 0
+    const monthLines: string[] = []
+    for (let month = 0; month < 12; month += 1) {
+      const mStart = localDay(new Date(year, month, 1))
+      const mEnd = localDay(new Date(year, month + 1, 1))
+      const mBlocks = clipBlocks(clipped, mStart.getTime(), mEnd.getTime())
+      if (mBlocks.length === 0) continue
+      let mActive = 0
+      for (let day = new Date(mStart); day.getTime() < mEnd.getTime(); day = nextDay(day)) {
+        const dStart = day.getTime()
+        const dEnd = nextDay(day).getTime()
+        if (mBlocks.some((block) => block.startMs < dEnd && block.endMs > dStart)) mActive += 1
+      }
+      activeDays += mActive
+      const mMinutes = mBlocks.reduce((sum, block) => sum + minutesBetween(block.startMs, block.endMs), 0)
+      monthLines.push(`- ${year}-${pad(month + 1)}：${humanMinutes(mMinutes)}（${mBlocks.length} 个时段，活跃 ${mActive} 天）`)
+    }
+    const stats = clipped.length > 0
+      ? `**总专注时长**：${humanMinutes(totalMinutes)}（共 ${clipped.length} 个时段，活跃 ${activeDays} 天）`
+      : '**总专注时长**：0 分钟（共 0 个时段）'
+    return [
+      `# ${year} 年专注年报`,
+      '',
+      stats,
+      '',
+      ...(totals.length ? ['## 项目汇总', ...totals, ''] : []),
+      ...(monthLines.length ? ['## 月度汇总', ...monthLines] : ['本年暂无专注时段。']),
+    ].join('\n').trimEnd()
+  }
+
+  const weekdayNames = ['日', '一', '二', '三', '四', '五', '六']
+  const daySections: string[] = []
+  let activeDays = 0
+  for (let day = new Date(startDay); day.getTime() < endMs; day = nextDay(day)) {
+    const dStart = day.getTime()
+    const dEnd = nextDay(day).getTime()
+    const dayBlocks = clipBlocks(clipped, dStart, dEnd)
+    if (dayBlocks.length === 0) continue
+    activeDays += 1
+    const dayMinutes = dayBlocks.reduce((sum, block) => sum + minutesBetween(block.startMs, block.endMs), 0)
+    daySections.push(
+      `### ${dayKey(day)}（周${weekdayNames[day.getDay()]}） · ${humanMinutes(dayMinutes)}`,
+      ...dayBlocks.map((block) => formatBlockLine(block, dEnd, projectName)),
+      '',
+    )
+  }
+  const lastDay = new Date(endMs - 1)
+  const heading = view === 'week'
+    ? `${dayKey(startDay)} 至 ${dayKey(lastDay)} 专注周报`
+    : view === 'month'
+      ? `${startDay.getFullYear()}-${pad(startDay.getMonth() + 1)} 专注月报`
+      : `${dayKey(startDay)} 至 ${dayKey(lastDay)} 专注报告`
+  const emptyText = view === 'week'
+    ? '本周暂无专注时段。'
+    : view === 'month'
+      ? '本月暂无专注时段。'
+      : '该时间段内暂无专注时段。'
+  const stats = clipped.length > 0
+    ? `**总专注时长**：${humanMinutes(totalMinutes)}（共 ${clipped.length} 个时段，活跃 ${activeDays} 天）`
+    : '**总专注时长**：0 分钟（共 0 个时段）'
   return [
-    `# ${dayKey(start)} 专注日报`,
+    `# ${heading}`,
     '',
-    `**总专注时长**：${humanMinutes(totalMinutes)}（共 ${clipped.length} 个时段）`,
+    stats,
     '',
-    ...(rows.length ? ['## 时段明细', ...rows] : ['今日暂无专注时段。']),
-    ...(totals.length ? ['', '## 项目汇总', ...totals] : []),
+    ...(totals.length ? ['## 项目汇总', ...totals, ''] : []),
+    ...(daySections.length ? ['## 每日明细', ...daySections] : [emptyText]),
   ].join('\n').trimEnd()
+}
+
+export function formatDailySummary(day: Date, blocks: Block[], projects: Project[]) {
+  const start = localDay(day)
+  return formatPeriodSummary('day', start, nextDay(start), blocks, projects)
 }
 
 /** Readable Chinese duration for the copied daily report. */
@@ -321,23 +724,4 @@ export function errorMessage(error: unknown) {
   if (typeof error === 'string') return error
   if (error instanceof Error) return error.message
   return 'The change could not be completed.'
-
-}
-
-export interface DailyTotal {
-  /** Local midnight of the day, in epoch milliseconds. */
-  dayMs: number
-  /** The preset name exactly as gogh stored it, when it had one. */
-  sourceName: string | null
-  seconds: number
-}
-
-/** A partial edit to a block that already exists on the calendar. */
-export interface CompletionEdit {
-  id: number
-  /** New length in minutes; the end time stays anchored. */
-  minutes?: number
-  /** Omit to keep the current project; null clears it. */
-  projectId?: number | null
-  note?: string
 }
