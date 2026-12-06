@@ -415,6 +415,7 @@ impl Ledger {
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA wal_autocheckpoint = 200;
              BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS projects (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -654,6 +655,9 @@ impl Ledger {
             [],
         ))?;
         db(connection.execute_batch("COMMIT;"))?;
+        // Keep the WAL file compact across restarts so it cannot accumulate megabytes
+        // of stale frames on a small database.
+        let _ = connection.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
         Ok(Self { connection, fallback_project_id })
     }
 
@@ -856,21 +860,47 @@ impl Ledger {
     /// corrected parser just recovered a name so the project can be re-derived, and
     /// `changed` says whether anything moved at all.
     pub fn refresh_imported_session(&mut self, session: &Session<'_>) -> LedgerResult<Option<(i64, bool, bool)>> {
-        let block_id: Option<Option<i64>> = db(self.connection.query_row(
-            "SELECT block_id FROM imported_sessions WHERE source_key = ?1", [session.key], |row| row.get(0),
-        ).optional())?;
-        let Some(row_id) = block_id else { return Ok(None) };
-        let Some(block_id) = row_id else { return Ok(None) };
+        let existing: Option<(Option<i64>, Option<String>, Option<String>)> = db(self
+            .connection
+            .query_row(
+                "SELECT i.block_id, b.source_name, b.source_color
+                 FROM imported_sessions i
+                 LEFT JOIN blocks b ON b.id = i.block_id
+                 WHERE i.source_key = ?1",
+                [session.key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional())?;
+        let Some((Some(block_id), cur_name, cur_color)) = existing else {
+            return Ok(None);
+        };
         let name = session.label.name.filter(|name| classifier::timer_name(Some(name)).is_some());
         let color = session.label.color.filter(|color| valid_color(color));
-        let updated = db(self.connection.execute(
-            "UPDATE blocks SET source_name = COALESCE(source_name, ?1), source_color = COALESCE(source_color, ?2)
-             WHERE id = ?3 AND ((source_name IS NULL AND ?1 IS NOT NULL) OR (source_color IS NULL AND ?2 IS NOT NULL))",
-            params![name, color, block_id],
+        let needs_block_update =
+            (cur_name.is_none() && name.is_some()) || (cur_color.is_none() && color.is_some());
+        let updated = if needs_block_update {
+            db(self.connection.execute(
+                "UPDATE blocks SET source_name = COALESCE(source_name, ?1), source_color = COALESCE(source_color, ?2)
+                 WHERE id = ?3 AND ((source_name IS NULL AND ?1 IS NOT NULL) OR (source_color IS NULL AND ?2 IS NOT NULL))",
+                params![name, color, block_id],
+            ))?
+        } else {
+            0
+        };
+        // Avoid acquiring an implicit write transaction when there is no unplaced pending row.
+        let has_unplaced: bool = db(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM focus_sessions WHERE source_key = ?1 AND placed = 0)",
+            [session.key],
+            |row| row.get(0),
         ))?;
-        let consumed = db(self.connection.execute(
-            "UPDATE focus_sessions SET placed = 1 WHERE source_key = ?1 AND placed = 0", [session.key],
-        ))?;
+        let consumed = if has_unplaced {
+            db(self.connection.execute(
+                "UPDATE focus_sessions SET placed = 1 WHERE source_key = ?1 AND placed = 0",
+                [session.key],
+            ))?
+        } else {
+            0
+        };
         Ok(Some((block_id, updated > 0, updated > 0 || consumed > 0)))
     }
 
@@ -1095,6 +1125,56 @@ impl Ledger {
             params![day_ms, preset, seconds],
         ))?;
         Ok(changed > 0)
+    }
+
+    /// Upserts a batch of daily totals in a single SQLite transaction, skipping the write
+    /// transaction altogether when every incoming entry already matches disk.
+    pub fn save_daily_totals_batch(&mut self, entries: &[(i64, &str, i64)]) -> LedgerResult<usize> {
+        let valid: Vec<(i64, &str, i64)> = entries
+            .iter()
+            .copied()
+            .filter(|&(day_ms, _, seconds)| day_ms > 0 && seconds > 0)
+            .collect();
+        if valid.is_empty() {
+            return Ok(0);
+        }
+        let existing: HashMap<(i64, String), i64> = {
+            let mut stmt = db(self.connection.prepare(
+                "SELECT day_ms, preset, seconds FROM daily_totals",
+            ))?;
+            let rows = db(stmt.query_map([], |row| {
+                Ok(((row.get::<_, i64>(0)?, row.get::<_, String>(1)?), row.get::<_, i64>(2)?))
+            }))?;
+            db(rows.collect())?
+        };
+        let dirty: Vec<(i64, &str, i64)> = valid
+            .into_iter()
+            .filter(|&(day_ms, preset, seconds)| {
+                existing
+                    .get(&(day_ms, preset.to_owned()))
+                    .copied()
+                    != Some(seconds)
+            })
+            .collect();
+        if dirty.is_empty() {
+            return Ok(0);
+        }
+        let tx = db(self.connection.transaction())?;
+        let mut changed = 0usize;
+        {
+            let mut stmt = db(tx.prepare(
+                "INSERT INTO daily_totals (day_ms, preset, seconds) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(day_ms, preset) DO UPDATE SET seconds = excluded.seconds
+                 WHERE seconds <> excluded.seconds",
+            ))?;
+            for (day_ms, preset, seconds) in dirty {
+                if db(stmt.execute(params![day_ms, preset, seconds]))? > 0 {
+                    changed += 1;
+                }
+            }
+        }
+        db(tx.commit())?;
+        Ok(changed)
     }
 
     /// Caches the timer preset names gogh itself uses, so the UI can offer them as one-tap
@@ -2449,5 +2529,29 @@ mod tests {
         // Re-importing the exact same backup must not create duplicates.
         let (_, blocks2) = dst.import_backup_json(&json).unwrap();
         assert_eq!(blocks2, 0);
+    }
+
+    #[test]
+    fn save_daily_totals_batch_is_idempotent_and_skips_noop_writes() {
+        let mut ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let entries = [
+            (1_760_000_000_000, "数学", 1800),
+            (1_760_000_000_000, "英语", 1200),
+            (1_760_086_400_000, "数学", 2400),
+        ];
+        assert_eq!(ledger.save_daily_totals_batch(&entries).unwrap(), 3);
+        let before = ledger.connection.total_changes();
+        // Repeating the identical batch must execute zero write statements.
+        assert_eq!(ledger.save_daily_totals_batch(&entries).unwrap(), 0);
+        assert_eq!(ledger.connection.total_changes(), before);
+
+        // Updating a single entry writes only that one row.
+        let updated = [
+            (1_760_000_000_000, "数学", 1800),
+            (1_760_000_000_000, "英语", 1500),
+            (1_760_086_400_000, "数学", 2400),
+        ];
+        assert_eq!(ledger.save_daily_totals_batch(&updated).unwrap(), 1);
+        assert_eq!(ledger.connection.total_changes(), before + 1);
     }
 }

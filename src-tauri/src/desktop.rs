@@ -151,11 +151,11 @@ impl Desktop {
             }
         }
         let mut ledger = self.ledger()?;
-        for entry in entries {
-            if ledger.save_daily_total(entry.day_ms, &entry.preset, entry.seconds)? {
-                report.daily_totals += 1;
-            }
-        }
+        let batch: Vec<(i64, &str, i64)> = entries
+            .iter()
+            .map(|entry| (entry.day_ms, entry.preset.as_str(), entry.seconds))
+            .collect();
+        report.daily_totals = ledger.save_daily_totals_batch(&batch)?;
         if ledger.save_gogh_presets(presets)? {
             report.updated = true;
         }
@@ -396,14 +396,63 @@ pub fn open_calendar(app: &AppHandle) -> LedgerResult<()> {
     calendar.set_focus().map_err(|error| error.to_string())
 }
 
+fn ensure_quick_window(app: &AppHandle) -> LedgerResult<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("quick") {
+        return Ok(existing);
+    }
+    let card = WebviewWindowBuilder::new(app, "quick", WebviewUrl::App("index.html?view=quick".into()))
+        .title("Focus Ledger")
+        .inner_size(320.0, 84.0)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .transparent(false)
+        .shadow(false)
+        .visible(false)
+        .build()
+        .map_err(|error| error.to_string())?;
+    style_quick_window(&card);
+    Ok(card)
+}
+
+fn ensure_nudge_window(app: &AppHandle) -> LedgerResult<WebviewWindow> {
+    if let Some(existing) = app.get_webview_window("nudge") {
+        return Ok(existing);
+    }
+    let win = WebviewWindowBuilder::new(app, "nudge", WebviewUrl::App("index.html?view=nudge".into()))
+        .title("Focus Ledger · AI 督学")
+        .inner_size(384.0, 252.0)
+        .decorations(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(true)
+        .transparent(false)
+        .shadow(false)
+        .visible(false)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
+    let _ = win.set_effects(effects);
+    style_quick_window(&win);
+    Ok(win)
+}
+
 pub fn hide_quick(app: &AppHandle) -> LedgerResult<()> {
-    let card = window(app, "quick")?;
+    let Some(card) = app.get_webview_window("quick") else {
+        return Ok(());
+    };
     card.hide().map_err(|error| error.to_string())?;
+    // Release DWM Acrylic composition while hidden so WebView2/DWM stays at 0% GPU.
+    let _ = card.set_effects(None);
     if let Ok(mut id) = app.state::<Desktop>().completion_block_id.lock() {
         *id = None;
     }
-    // Tell the card's webview to unmount its React tree. A hidden window that keeps
-    // its DOM alive still costs a renderer process; unmounted, the idle cost is zero.
+    // Tell the card's webview to unmount its React tree and mute background IPC updates.
     let _ = card.emit("card-hidden", ());
     card.set_focusable(false).map_err(|error| error.to_string())?;
     // Now that the completion HUD is closed, settle any newly qualified RPG contracts.
@@ -432,7 +481,7 @@ pub fn show_nudge(app: &AppHandle, payload: nudge::NudgePayload) -> LedgerResult
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Ok(win) = window(&handle, "nudge") {
+        if let Ok(win) = ensure_nudge_window(&handle) {
             let _ = position_nudge(&win);
             let _ = win.show();
             let _ = win.emit("nudge-opened", &payload);
@@ -450,9 +499,13 @@ pub fn hide_nudge(app: &AppHandle, snooze_minutes: Option<u32>) -> LedgerResult<
             }
         }
     }
-    if let Ok(win) = window(app, "nudge") {
-        let _ = win.hide();
-        let _ = win.emit("nudge-hidden", ());
+    if let Ok(mut guard) = app.state::<Desktop>().latest_nudge.lock() {
+        *guard = None;
+    }
+    if let Some(win) = app.get_webview_window("nudge") {
+        // Destroy the transient nudge WebView so its renderer process and Acrylic surface
+        // consume 0 RAM and 0 GPU while idle.
+        let _ = win.close();
     }
     Ok(())
 }
@@ -481,10 +534,13 @@ pub fn focus_quick(app: &AppHandle) -> LedgerResult<()> {
 }
 
 pub fn open_quick(app: &AppHandle, activate: bool) -> LedgerResult<()> {
-    let card = window(app, "quick")?;
+    let card = ensure_quick_window(app)?;
     if card.is_visible().unwrap_or(false) {
         return if activate { focus_quick(app) } else { Ok(()) };
     }
+    let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
+    let _ = card.set_effects(effects);
+    style_quick_window(&card);
     let _ = position_quick(&card);
     card.set_focusable(activate)
         .map_err(|error| error.to_string())?;
@@ -503,13 +559,13 @@ fn show_completion(app: &AppHandle, block_id: i64) {
         if let Ok(mut id) = state.completion_block_id.lock() {
             *id = Some(block_id);
         }
-        if let Ok(card) = window(&handle, "quick") {
+        if let Some(card) = handle.get_webview_window("quick") {
             if card.is_visible().unwrap_or(false) {
                 let _ = card.emit("card-opened", ());
-            } else {
-                let _ = open_quick(&handle, false);
+                return;
             }
         }
+        let _ = open_quick(&handle, false);
     });
 }
 
@@ -709,16 +765,6 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         let state = wallpaper_app.state::<Desktop>();
         let _ = crate::commands::prepare_saved_wallpaper(&wallpaper_app, &state).await;
     });
-    if let Some(card) = handle.get_webview_window("quick") {
-        let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
-        let _ = card.set_effects(effects);
-        style_quick_window(&card);
-    }
-    if let Some(nudge_win) = handle.get_webview_window("nudge") {
-        let effects = EffectsBuilder::new().effect(Effect::Acrylic).build();
-        let _ = nudge_win.set_effects(effects);
-        style_quick_window(&nudge_win);
-    }
     let status_handle = handle.clone();
     let sync_handle = handle.clone();
     let keys_handle = handle.clone();
@@ -776,7 +822,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
-        if matches!(window.label(), "main" | "quick" | "nudge") {
+        if matches!(window.label(), "main" | "quick") {
             api.prevent_close();
             let _ = window.hide();
         }

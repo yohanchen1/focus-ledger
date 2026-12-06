@@ -2,7 +2,7 @@ import {
   ArrowDownToLine, ChevronLeft, ChevronRight, Clock3, Coins, Download, Gem, GripVertical,
   PawPrint, Plus, RefreshCw, Search, Shield, ShieldCheck, Sparkles, Swords, Timer, Undo2, Users, X,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { BlockEditor, blockTimeRange, type BlockEditorTarget, type UndoEntry } from './block-editor'
 import { bridge } from './bridge'
@@ -51,12 +51,85 @@ function ContractRing({ ratio, done, color }: { ratio: number; done: boolean; co
   )
 }
 
+const RailAppearanceSliders = memo(function RailAppearanceSliders({
+  snapMinutes,
+  blurPixels,
+  glassOpacity,
+  onPreview,
+  onRefresh,
+  onError,
+}: {
+  snapMinutes: number
+  blurPixels: number
+  glassOpacity: number
+  onPreview: (appearance: Appearance | null) => void
+  onRefresh: () => Promise<void>
+  onError: (reason: unknown) => void
+}) {
+  const [blur, setBlur] = useState(blurPixels)
+  const [opacity, setOpacity] = useState(glassOpacity)
+  const saveTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    setBlur(blurPixels)
+    setOpacity(glassOpacity)
+  }, [blurPixels, glassOpacity])
+
+  useEffect(() => () => window.clearTimeout(saveTimer.current), [])
+
+  function scheduleSave(nextBlur: number, nextOpacity: number) {
+    const next: Appearance = { snapMinutes, blurPixels: nextBlur, glassOpacity: nextOpacity }
+    onPreview(next)
+    window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      bridge.savePreferences(next)
+        .then(async () => {
+          await onRefresh()
+          onPreview(null)
+        })
+        .catch(onError)
+    }, 400)
+  }
+
+  return (
+    <>
+      <label className="rail-slider">
+        <span>{t('Wallpaper blur')}<output>{blur}px</output></span>
+        <input
+          type="range"
+          min={0}
+          max={40}
+          value={blur}
+          onChange={(event) => {
+            const nextBlur = Number(event.target.value)
+            setBlur(nextBlur)
+            scheduleSave(nextBlur, opacity)
+          }}
+        />
+      </label>
+      <label className="rail-slider">
+        <span>{t('Glass opacity')}<output>{opacity}%</output></span>
+        <input
+          type="range"
+          min={20}
+          max={95}
+          value={opacity}
+          onChange={(event) => {
+            const nextOpacity = Number(event.target.value)
+            setOpacity(nextOpacity)
+            scheduleSave(blur, nextOpacity)
+          }}
+        />
+      </label>
+    </>
+  )
+})
+
 export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: CalendarProps) {
   const { blocks, projects, pending, preferences, capture, shortcut, rpg } = snapshot
   const addButton = useRef<HTMLButtonElement>(null)
   const dateJumpInput = useRef<HTMLInputElement>(null)
   const editorSequence = useRef(0)
-  const appearanceSave = useRef<number | undefined>(undefined)
   const [editor, setEditor] = useState<{ target: BlockEditorTarget; key: number; anchor: DOMRect } | null>(null)
   const [importing, setImporting] = useState(false)
   const [reclassifying, setReclassifying] = useState(false)
@@ -77,35 +150,10 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
   // How many event name rows fit inside one month cell at the current window size.
   const monthCellsRef = useRef<HTMLDivElement>(null)
   const [monthCapacity, setMonthCapacity] = useState(3)
-  const [appearance, setAppearance] = useState<Appearance>(() => ({
-    snapMinutes: preferences.snapMinutes,
-    blurPixels: preferences.blurPixels,
-    glassOpacity: preferences.glassOpacity,
-  }))
 
-  // Keep side-rail appearance sliders synchronized with Settings changes.
-  useEffect(() => {
-    setAppearance({
-      snapMinutes: preferences.snapMinutes,
-      blurPixels: preferences.blurPixels,
-      glassOpacity: preferences.glassOpacity,
-    })
-  }, [preferences.snapMinutes, preferences.blurPixels, preferences.glassOpacity])
-
-  function describeError(reason: unknown) {
+  const describeError = useCallback((reason: unknown) => {
     onNotice({ text: errorMessage(reason), isError: true })
-  }
-
-  function previewAppearance(next: Appearance) {
-    setAppearance(next)
-    onPreview(next)
-    // Live preview with a debounced save: sliders commit while dragging, and
-    // keyboard arrows land too because every change schedules the same save.
-    window.clearTimeout(appearanceSave.current)
-    appearanceSave.current = window.setTimeout(() => {
-      bridge.savePreferences(next).then(onRefresh).catch(describeError)
-    }, 400)
-  }
+  }, [onNotice])
 
   /** The day columns the grid renders for the current view and cursor. */
   const days = useMemo(() => {
@@ -136,16 +184,18 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
     return { start: days[0], end: nextDay(days[days.length - 1]) }
   }, [cursor, days, view])
 
+  const projectsById = useMemo(() => new Map(projects.map((item) => [item.id, item])), [projects])
+
   /** One entry per block, described once so the grid and the chips agree. */
   const describe = useCallback((block: Block) => {
-    const project = projects.find((item) => item.id === block.projectId)
+    const project = block.projectId !== null ? projectsById.get(block.projectId) : undefined
     // The block shows the SESSION name, never the project name: the project is a
     // grouping label and belongs in the editor. A gogh record without a name stays
     // 未命名 even after a project is assigned.
     const title = block.sourceName?.trim() || (block.isImported ? t('未命名') : t('手动记录'))
     const color = project ? projectColor(project) : block.sourceColor || projectColor(undefined)
     return { title, color, unnamed: block.isImported === true && !block.sourceName }
-  }, [projects])
+  }, [projectsById])
 
   // Month cells share one row height, so one measurement per resize is enough. The
   // fixed header (date + total rows, gaps, padding) costs ≈50px; each name row is
@@ -166,17 +216,21 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
     return () => observer.disconnect()
   }, [view])
 
-  function closeEditor() {
+  const closeEditor = useCallback(() => {
     setEditor(null)
-  }
+  }, [])
 
-  function openEditor(target: BlockEditorTarget, position: HTMLElement | MouseEvent) {
+  const openEditor = useCallback((target: BlockEditorTarget, position: HTMLElement | MouseEvent) => {
     const original = position instanceof HTMLElement ? position : null
     const rect = original?.getBoundingClientRect()
       ?? new DOMRect((position as MouseEvent).clientX, (position as MouseEvent).clientY, 1, 1)
     editorSequence.current += 1
     setEditor({ target, key: editorSequence.current, anchor: rect })
-  }
+  }, [])
+
+  const openBlock = useCallback((block: Block, anchor: HTMLElement) => {
+    openEditor({ kind: 'existing', id: block.id }, anchor)
+  }, [openEditor])
 
   const pushUndo = useCallback((entry: UndoEntry) => {
     setUndoStack((prev) => [...prev.slice(-19), entry])
@@ -232,7 +286,7 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
     if (addButton.current) openEditor({ kind: 'new', startMs, endMs: startMs + 30 * MINUTE }, addButton.current)
   }
 
-  async function moveBlock(block: Block, startMs: number, endMs: number) {
+  const moveBlock = useCallback(async (block: Block, startMs: number, endMs: number) => {
     const before = { ...block }
     try {
       await bridge.saveBlock({ ...block, startMs, endMs })
@@ -241,11 +295,11 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
     } catch (reason) {
       describeError(reason)
     }
-  }
+  }, [describeError, onRefresh, pushUndo])
 
-  function createAt(startMs: number, endMs: number, anchor: HTMLElement) {
+  const createAt = useCallback((startMs: number, endMs: number, anchor: HTMLElement) => {
     openEditor({ kind: 'new', startMs, endMs }, anchor)
-  }
+  }, [openEditor])
 
   async function importHistory() {
     if (importing) return
@@ -402,15 +456,15 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
       }, new Map<string, { seconds: number; days: Set<string> }>())
   }, [snapshot.dailyTotals, period.start, period.end])
 
-  /** Month and year cells, computed once per period instead of per frame. */
+  /** Month cells, computed once per period instead of per frame. */
   const monthCells = useMemo(() => {
-    if (view !== 'month' && view !== 'year') return []
+    if (view !== 'month') return []
     const cells: { date: Date; blocks: Block[]; minutes: number }[] = []
     const start = localDay(period.start)
     const lead = (start.getDay() + 6) % 7
     const first = new Date(start)
     first.setDate(first.getDate() - lead)
-    const total = view === 'year' ? 42 * 12 : Math.ceil((spanDays + lead) / 7) * 7
+    const total = Math.ceil((spanDays + lead) / 7) * 7
     for (let index = 0; index < total; index += 1) {
       const date = new Date(first)
       date.setDate(first.getDate() + index)
@@ -423,8 +477,26 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
     return cells
   }, [filteredBlocks, period.start, spanDays, view])
 
+  const dayHeaderTotals = useMemo(() => {
+    if (view !== 'day' && view !== 'week') return []
+    return days.map((day) => {
+      const clipped = clipBlocks(filteredBlocks, day.getTime(), nextDay(day).getTime())
+      return clipped.reduce((sum, block) => sum + minutesBetween(block.startMs, block.endMs), 0)
+    })
+  }, [days, filteredBlocks, view])
+
   const visibleMonth = cursor.getMonth()
   const visibleYear = cursor.getFullYear()
+
+  const yearMonthTotals = useMemo(() => {
+    if (view !== 'year') return []
+    return Array.from({ length: 12 }, (_, month) => {
+      const monthStart = localDay(new Date(visibleYear, month, 1)).getTime()
+      const monthEnd = new Date(visibleYear, month + 1, 1).getTime()
+      const clipped = clipBlocks(filteredBlocks, monthStart, monthEnd)
+      return clipped.reduce((sum, block) => sum + minutesBetween(block.startMs, block.endMs), 0)
+    })
+  }, [filteredBlocks, view, visibleYear])
 
   return (
     <div className="desktop-shell">
@@ -672,16 +744,14 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
           </section>
           <section className="glass rail-appearance" aria-label={t('外观')}>
             <h2>{t('外观')}</h2>
-            <label className="rail-slider">
-              <span>{t('Wallpaper blur')}<output>{appearance.blurPixels}px</output></span>
-              <input type="range" min={0} max={40} value={appearance.blurPixels}
-                onChange={(event) => previewAppearance({ ...appearance, blurPixels: Number(event.target.value) })} />
-            </label>
-            <label className="rail-slider">
-              <span>{t('Glass opacity')}<output>{appearance.glassOpacity}%</output></span>
-              <input type="range" min={20} max={95} value={appearance.glassOpacity}
-                onChange={(event) => previewAppearance({ ...appearance, glassOpacity: Number(event.target.value) })} />
-            </label>
+            <RailAppearanceSliders
+              snapMinutes={preferences.snapMinutes}
+              blurPixels={preferences.blurPixels}
+              glassOpacity={preferences.glassOpacity}
+              onPreview={onPreview}
+              onRefresh={onRefresh}
+              onError={describeError}
+            />
             <div className="rail-footer">
               {capture.detail && (
                 <div className="capture-status" title={t(capture.detail)}>
@@ -786,7 +856,7 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
               <div className="segmented" role="group" aria-label={t('Calendar snap')}>
                 {[5, 1].map((minutes) => (
                   <Button key={minutes} variant="ghost" size="sm" aria-pressed={preferences.snapMinutes === minutes}
-                    onClick={() => bridge.savePreferences({ snapMinutes: minutes, blurPixels: appearance.blurPixels, glassOpacity: appearance.glassOpacity })
+                    onClick={() => bridge.savePreferences({ snapMinutes: minutes, blurPixels: preferences.blurPixels, glassOpacity: preferences.glassOpacity })
                       .then(onRefresh).catch(describeError)}>{minutes}{t('m')}</Button>
                 ))}
               </div>
@@ -814,11 +884,11 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
               <>
                 <div className="grid-head" style={{ gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` }}>
                   <span />
-                  {days.map((day) => (
+                  {days.map((day, idx) => (
                     <span key={dayKey(day)} className="grid-head-day" data-today={dayKey(day) === dayKey(new Date()) || undefined}>
                       <em>{weekdayShort[(day.getDay() + 6) % 7]}</em>
                       <b>{day.getDate()}</b>
-                      <small>{durationLabel(Array.from(projectTotals(clipBlocks(filteredBlocks, day.getTime(), nextDay(day).getTime())).values()).reduce((sum, value) => sum + value, 0))}</small>
+                      <small>{durationLabel(dayHeaderTotals[idx] ?? 0)}</small>
                     </span>
                   ))}
                 </div>
@@ -828,7 +898,7 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
                   projects={projects}
                   snapMinutes={preferences.snapMinutes}
                   describe={describe}
-                  onOpenBlock={(block, anchor) => openEditor({ kind: 'existing', id: block.id }, anchor)}
+                  onOpenBlock={openBlock}
                   onCreate={createAt}
                   onMove={moveBlock}
                 />
@@ -878,18 +948,12 @@ export function Calendar({ snapshot, updater, onRefresh, onNotice, onPreview }: 
             )}
             {view === 'year' && (
               <div className="year-grid">
-                {Array.from({ length: 12 }, (_, month) => {
-                  const monthStart = localDay(new Date(visibleYear, month, 1))
-                  const monthEnd = new Date(visibleYear, month + 1, 1).getTime()
-                  const minutes = Array.from(projectTotals(clipBlocks(filteredBlocks, monthStart.getTime(), monthEnd)).values())
-                    .reduce((sum, value) => sum + value, 0)
-                  return (
-                    <button key={month} type="button" className="year-cell" onClick={() => { setCursor(localDay(new Date(visibleYear, month, 1))); setView('month') }}>
-                      <span className="year-cell-name">{month + 1} 月</span>
-                      <span className="year-cell-total">{minutes > 0 ? durationLabel(minutes) : '—'}</span>
-                    </button>
-                  )
-                })}
+                {yearMonthTotals.map((minutes, month) => (
+                  <button key={month} type="button" className="year-cell" onClick={() => { setCursor(localDay(new Date(visibleYear, month, 1))); setView('month') }}>
+                    <span className="year-cell-name">{month + 1} 月</span>
+                    <span className="year-cell-total">{minutes > 0 ? durationLabel(minutes) : '—'}</span>
+                  </button>
+                ))}
               </div>
             )}
           </div>

@@ -61,6 +61,18 @@ fn update<T>(
     Ok(result)
 }
 
+async fn update_async<T: Send + 'static>(
+    app: AppHandle,
+    change: impl FnOnce(&mut Ledger) -> LedgerResult<T> + Send + 'static,
+) -> LedgerResult<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        update(&app, &state, change)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Receives frontend diagnostics so a blank window can be diagnosed from a log file.
 #[tauri::command]
 pub fn log_frontend(app: AppHandle, message: String) {
@@ -80,12 +92,17 @@ pub fn log_frontend(app: AppHandle, message: String) {
 }
 
 #[tauri::command]
-pub async fn get_snapshot(state: State<'_, Desktop>) -> LedgerResult<DesktopSnapshot> {
-    desktop_snapshot(&state)
+pub async fn get_snapshot(app: AppHandle) -> LedgerResult<DesktopSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        desktop_snapshot(&state)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
-    // Read all SQLite fields under one lock. Release it before reading other state.
+    // Read all SQLite fields (including 7-day RPG attribute totals) under ONE single lock.
     let (ledger, time_rules, gogh_presets, nudge_config, rpg_base) = {
         let guard = ledger(state)?;
         let snapshot = guard.snapshot()?;
@@ -105,6 +122,15 @@ fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
         } else {
             0
         };
+        let recent_attr_mins = if profile.mode == "habitica" {
+            Some(rpg::copilot::recent_attribute_minutes_from_ledger(
+                &guard,
+                &contracts,
+                profile.day_start_hour,
+            ))
+        } else {
+            None
+        };
         (
             snapshot,
             guard.time_rules(),
@@ -119,6 +145,7 @@ fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
                 completed_daily_ids,
                 completed_todo_ids,
                 pending_cloud_sync,
+                recent_attr_mins,
             ),
         )
     };
@@ -141,17 +168,23 @@ fn desktop_snapshot(state: &Desktop) -> LedgerResult<DesktopSnapshot> {
         completed_daily_ids,
         completed_todo_ids,
         pending_cloud_sync,
+        recent_attr_mins,
     ) = rpg_base;
     let companion = rpg::build_companion_status(&profile);
     let spells = cloud_stats
         .as_ref()
         .map(|stats| rpg::copilot::build_class_spells(stats, party_quest.as_ref(), &cloud_tasks))
         .unwrap_or_default();
-    let stat_advice = if cloud_stats.is_some() {
-        rpg::copilot::recommend_stat_allocation(state, None, false).ok()
-    } else {
-        None
-    };
+    let boss_active = party_quest.as_ref().is_some_and(|p| p.active);
+    let stat_advice = cloud_stats.as_ref().map(|stats| {
+        rpg::copilot::recommend_stat_allocation_offline(
+            &profile,
+            stats,
+            boss_active,
+            recent_attr_mins.unwrap_or_default(),
+            None,
+        )
+    });
     let latest_nudge = state.latest_nudge.lock().ok().and_then(|n| n.clone());
     let gogh_running = state.gogh_running.lock().map(|g| *g).unwrap_or(false);
     Ok(DesktopSnapshot {
@@ -233,12 +266,11 @@ pub async fn import_gogh_history(app: AppHandle) -> LedgerResult<ImportReport> {
 }
 
 #[tauri::command]
-pub fn save_block(
+pub async fn save_block(
     app: AppHandle,
-    state: State<'_, Desktop>,
     block: BlockEdit,
 ) -> LedgerResult<Block> {
-    let saved = update(&app, &state, |ledger| ledger.save_block(block))?;
+    let saved = update_async(app.clone(), move |ledger| ledger.save_block(block)).await?;
     desktop::spawn_rpg_reconcile(&app, false);
     Ok(saved)
 }
@@ -247,60 +279,56 @@ pub fn save_block(
 /// stays anchored: a duration change moves the start. Assigning a project also
 /// remembers that choice for the session's timer name.
 #[tauri::command]
-pub fn update_completed_block(
+pub async fn update_completed_block(
     app: AppHandle,
-    state: State<'_, Desktop>,
     edit: CompletionEdit,
 ) -> LedgerResult<Block> {
-    update(&app, &state, |ledger| ledger.update_completion(edit))
+    update_async(app, move |ledger| ledger.update_completion(edit)).await
 }
 
 #[tauri::command]
-pub fn delete_block(app: AppHandle, state: State<'_, Desktop>, id: i64) -> LedgerResult<()> {
-    update(&app, &state, |ledger| ledger.delete_block(id))
+pub async fn delete_block(app: AppHandle, id: i64) -> LedgerResult<()> {
+    update_async(app, move |ledger| ledger.delete_block(id)).await
 }
 
 #[tauri::command]
-pub fn split_block(
+pub async fn split_block(
     app: AppHandle,
-    state: State<'_, Desktop>,
     id: i64,
     split_ms: i64,
 ) -> LedgerResult<()> {
-    update(&app, &state, |ledger| ledger.split_block(id, split_ms))
+    update_async(app, move |ledger| ledger.split_block(id, split_ms)).await
 }
 
 #[tauri::command]
-pub fn merge_blocks(
+pub async fn merge_blocks(
     app: AppHandle,
-    state: State<'_, Desktop>,
     id: i64,
     adjacent_id: i64,
 ) -> LedgerResult<()> {
-    update(&app, &state, |ledger| ledger.merge_blocks(id, adjacent_id))
+    update_async(app, move |ledger| ledger.merge_blocks(id, adjacent_id)).await
 }
 
 #[tauri::command]
-pub fn place_pending(
+pub async fn place_pending(
     app: AppHandle,
-    state: State<'_, Desktop>,
     id: i64,
     start_ms: i64,
     minutes: Option<u32>,
     project_id: Option<i64>,
     note: String,
 ) -> LedgerResult<Block> {
-    let saved = update(&app, &state, |ledger| {
+    let saved = update_async(app.clone(), move |ledger| {
         ledger.place_pending(id, start_ms, minutes, project_id, note)
-    })?;
+    })
+    .await?;
     desktop::spawn_rpg_reconcile(&app, false);
     Ok(saved)
 }
 
 #[tauri::command]
-pub fn queue_focus(
+pub async fn queue_focus(
     app: AppHandle,
-    state: State<'_, Desktop>,
     end_ms: i64,
     minutes: u32,
 ) -> LedgerResult<bool> {
@@ -309,9 +337,10 @@ pub fn queue_focus(
         .checked_sub(duration)
         .ok_or("The duration is out of range.")?;
     let source_key = format!("confirmed:{start_ms}:{end_ms}");
-    update(&app, &state, |ledger| {
+    update_async(app, move |ledger| {
         ledger.add_pending(start_ms, end_ms, &source_key)
     })
+    .await
 }
 
 async fn bake_wallpaper(source: &str, directory: &Path, blur: u32) -> LedgerResult<PathBuf> {
@@ -369,43 +398,40 @@ pub async fn save_preferences(
 }
 
 #[tauri::command]
-pub fn save_project(
+pub async fn save_project(
     app: AppHandle,
-    state: State<'_, Desktop>,
     project: ProjectEdit,
 ) -> LedgerResult<ProjectEdit> {
-    update(&app, &state, |ledger| ledger.save_project(project))
+    update_async(app, move |ledger| ledger.save_project(project)).await
 }
 
 #[tauri::command]
-pub fn delete_project(
+pub async fn delete_project(
     app: AppHandle,
-    state: State<'_, Desktop>,
     id: i64,
 ) -> LedgerResult<()> {
-    update(&app, &state, |ledger| ledger.delete_project(id))
+    update_async(app, move |ledger| ledger.delete_project(id)).await
 }
 
 /// Persists the optional time-of-day fallback for unnamed records. Rules are opt-in:
 /// with `enabled` false, an unnamed record always lands in the default 其他 project.
 #[tauri::command]
-pub fn save_time_rules(
+pub async fn save_time_rules(
     app: AppHandle,
-    state: State<'_, Desktop>,
     rules: TimeRules,
 ) -> LedgerResult<TimeRules> {
-    update(&app, &state, |ledger| ledger.save_time_rules(&rules))
+    update_async(app, move |ledger| ledger.save_time_rules(&rules)).await
 }
 
 /// Turns the local semantic model on or off. Enabling also retries after a failure;
 /// the download runs in the background and keyword matching covers the wait.
 #[tauri::command]
-pub fn set_semantic_model(
+pub async fn set_semantic_model(
     app: AppHandle,
-    state: State<'_, Desktop>,
     enabled: bool,
 ) -> LedgerResult<ModelStatus> {
-    update(&app, &state, |ledger| ledger.set_semantic_model(enabled))?;
+    update_async(app.clone(), move |ledger| ledger.set_semantic_model(enabled)).await?;
+    let state = app.state::<Desktop>();
     let finished_app = app.clone();
     state
         .model
@@ -414,29 +440,28 @@ pub fn set_semantic_model(
 }
 
 #[tauri::command]
-pub fn save_style(
+pub async fn save_style(
     app: AppHandle,
-    state: State<'_, Desktop>,
     accent: String,
     event_tint: u32,
     block_radius: u32,
 ) -> LedgerResult<Preferences> {
-    update(&app, &state, |ledger| ledger.save_style(&accent, event_tint, block_radius))
+    update_async(app, move |ledger| ledger.save_style(&accent, event_tint, block_radius)).await
 }
 
 /// Persists the optional LLM endpoint. Leaving it disabled keeps the app fully offline.
 #[tauri::command]
-pub fn save_llm_config(
+pub async fn save_llm_config(
     app: AppHandle,
-    state: State<'_, Desktop>,
     enabled: bool,
     base_url: String,
     api_key: String,
     model: String,
 ) -> LedgerResult<Preferences> {
-    update(&app, &state, |ledger| {
+    update_async(app, move |ledger| {
         ledger.save_llm_config(enabled, &base_url, &api_key, &model)
     })
+    .await
 }
 
 /// The models a provider offers, plus its balance when the provider exposes one.
@@ -557,12 +582,11 @@ pub fn hide_card(app: AppHandle) -> LedgerResult<()> {
 // ── RPG & Habitica commands ──────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn save_project_contract(
+pub async fn save_project_contract(
     app: AppHandle,
-    state: State<'_, Desktop>,
     contract: ProjectContract,
 ) -> LedgerResult<ProjectContract> {
-    let saved = update(&app, &state, |ledger| ledger.save_project_contract(&contract))?;
+    let saved = update_async(app.clone(), move |ledger| ledger.save_project_contract(&contract)).await?;
     desktop::spawn_rpg_reconcile(&app, false);
     Ok(saved)
 }
@@ -622,48 +646,55 @@ pub async fn rpg_bind_token(
 }
 
 #[tauri::command]
-pub fn rpg_disconnect(app: AppHandle, state: State<'_, Desktop>) -> LedgerResult<()> {
-    let old_uid = {
-        let ledger = ledger(&state)?;
-        let mut profile = ledger.rpg_profile()?;
-        let uid = profile.habitica_user_id.take();
-        profile.mode = "standalone".into();
-        profile.habitica_username = None;
-        ledger.save_rpg_profile(&profile)?;
-        uid
-    };
-    if let Some(uid) = old_uid {
-        rpg::auth::delete_credentials(&uid);
-    }
-    if let Ok(mut guard) = state.cloud_stats.lock() {
-        *guard = None;
-    }
-    if let Ok(mut guard) = state.party_quest.lock() {
-        *guard = None;
-    }
-    if let Ok(mut guard) = state.cloud_tasks.lock() {
-        guard.clear();
-    }
-    desktop::changed(&app);
-    Ok(())
+pub async fn rpg_disconnect(app: AppHandle) -> LedgerResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let old_uid = {
+            let ledger = ledger(&state)?;
+            let mut profile = ledger.rpg_profile()?;
+            let uid = profile.habitica_user_id.take();
+            profile.mode = "standalone".into();
+            profile.habitica_username = None;
+            ledger.save_rpg_profile(&profile)?;
+            uid
+        };
+        if let Some(uid) = old_uid {
+            rpg::auth::delete_credentials(&uid);
+        }
+        if let Ok(mut guard) = state.cloud_stats.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = state.party_quest.lock() {
+            *guard = None;
+        }
+        if let Ok(mut guard) = state.cloud_tasks.lock() {
+            guard.clear();
+        }
+        desktop::changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn rpg_set_day_start(app: AppHandle, state: State<'_, Desktop>, hour: u32) -> LedgerResult<()> {
-    update(&app, &state, |ledger| {
+pub async fn rpg_set_day_start(app: AppHandle, hour: u32) -> LedgerResult<()> {
+    update_async(app, move |ledger| {
         let mut profile = ledger.rpg_profile()?;
         profile.day_start_hour = hour.min(12);
         ledger.save_rpg_profile(&profile)
     })
+    .await
 }
 
 #[tauri::command]
-pub fn rpg_set_alloc_strategy(app: AppHandle, state: State<'_, Desktop>, strategy: String) -> LedgerResult<()> {
-    update(&app, &state, |ledger| {
+pub async fn rpg_set_alloc_strategy(app: AppHandle, strategy: String) -> LedgerResult<()> {
+    update_async(app, move |ledger| {
         let mut profile = ledger.rpg_profile()?;
         profile.auto_alloc_strategy = strategy;
         ledger.save_rpg_profile(&profile)
     })
+    .await
 }
 
 fn load_bound_creds(state: &Desktop) -> LedgerResult<(String, String)> {
@@ -968,12 +999,11 @@ pub async fn set_autostart(app: AppHandle, enabled: bool) -> LedgerResult<bool> 
 }
 
 #[tauri::command]
-pub fn save_nudge_config(
+pub async fn save_nudge_config(
     app: AppHandle,
-    state: State<'_, Desktop>,
     config: NudgeConfig,
 ) -> LedgerResult<NudgeConfig> {
-    update(&app, &state, |ledger| ledger.save_nudge_config(&config))
+    update_async(app, move |ledger| ledger.save_nudge_config(&config)).await
 }
 
 #[tauri::command]

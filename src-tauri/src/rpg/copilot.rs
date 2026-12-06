@@ -8,11 +8,11 @@ use std::collections::{HashMap, HashSet};
 use chrono::Duration as ChronoDuration;
 use serde::{Deserialize, Serialize};
 
-use crate::{desktop::Desktop, llm};
+use crate::{desktop::Desktop, ledger::Ledger, llm};
 
 use super::{
     cloud::{CloudTask, CloudUserStats, PartyQuestInfo},
-    standalone,
+    standalone, ProjectContract, RpgProfile,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,8 +58,13 @@ pub struct TaskMatchSuggestion {
     pub confidence: f64,
 }
 
-/// Computes recent 7-day focus minutes grouped by each project's configured RPG attribute (`str`/`int`/`con`/`per`).
-pub fn recent_attribute_minutes(state: &Desktop, day_start_hour: u32) -> HashMap<String, i64> {
+/// Computes recent 7-day focus minutes grouped by each project's configured RPG attribute (`str`/`int`/`con`/`per`)
+/// using an already-locked `Ledger` and pre-loaded contracts (avoids extra SQLite lock acquisitions in snapshots).
+pub fn recent_attribute_minutes_from_ledger(
+    ledger: &Ledger,
+    contracts: &[ProjectContract],
+    day_start_hour: u32,
+) -> HashMap<String, i64> {
     let mut out = HashMap::from([
         ("str".to_owned(), 0),
         ("int".to_owned(), 0),
@@ -71,23 +76,66 @@ pub fn recent_attribute_minutes(state: &Desktop, day_start_hour: u32) -> HashMap
     let (start_ms, _) = standalone::logical_day_bounds(week_ago, day_start_hour);
     let (_, end_ms) = standalone::logical_day_bounds(today, day_start_hour);
 
-    let Ok(ledger) = state.ledger() else { return out };
     let Ok(minutes) = ledger.project_minutes_in_range(start_ms, end_ms) else { return out };
-    let Ok(contracts) = ledger.project_contracts() else { return out };
-    let attr_by_project: HashMap<i64, String> = contracts
-        .into_iter()
-        .map(|c| (c.project_id, c.attribute))
+    let attr_by_project: HashMap<i64, &str> = contracts
+        .iter()
+        .map(|c| (c.project_id, c.attribute.as_str()))
         .collect();
     for (pid, mins) in minutes {
-        let attr = attr_by_project
-            .get(&pid)
-            .map(String::as_str)
-            .unwrap_or("int");
+        let attr = attr_by_project.get(&pid).copied().unwrap_or("int");
         if let Some(entry) = out.get_mut(attr) {
             *entry += mins;
         }
     }
     out
+}
+
+/// Computes recent 7-day focus minutes grouped by each project's configured RPG attribute (`str`/`int`/`con`/`per`).
+pub fn recent_attribute_minutes(state: &Desktop, day_start_hour: u32) -> HashMap<String, i64> {
+    let Ok(ledger) = state.ledger() else {
+        return HashMap::from([
+            ("str".to_owned(), 0),
+            ("int".to_owned(), 0),
+            ("con".to_owned(), 0),
+            ("per".to_owned(), 0),
+        ]);
+    };
+    let contracts = ledger.project_contracts().unwrap_or_default();
+    recent_attribute_minutes_from_ledger(&ledger, &contracts, day_start_hour)
+}
+
+/// Pure deterministic stat advice computed from already-fetched snapshot state (zero extra locks).
+pub fn recommend_stat_allocation_offline(
+    profile: &RpgProfile,
+    stats: &CloudUserStats,
+    boss_active: bool,
+    focus_mins: HashMap<String, i64>,
+    strategy_override: Option<&str>,
+) -> StatAllocationAdvice {
+    let hp_ratio = stats.hp / stats.max_hp.max(1.0);
+    let strategy = strategy_override
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&profile.auto_alloc_strategy)
+        .to_owned();
+    let (alloc, rationale) = compute_deterministic_allocation(
+        stats.points,
+        &stats.class_name,
+        &strategy,
+        &focus_mins,
+        boss_active,
+        hp_ratio,
+    );
+    StatAllocationAdvice {
+        available_points: stats.points,
+        strategy,
+        add_str: alloc[0],
+        add_int: alloc[1],
+        add_con: alloc[2],
+        add_per: alloc[3],
+        rationale,
+        focus_attr_minutes: focus_mins,
+        used_llm: false,
+    }
 }
 
 /// Distributes `points` deterministically across `(str, int, con, per)` by normalized weights.

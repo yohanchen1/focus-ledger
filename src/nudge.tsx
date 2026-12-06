@@ -9,25 +9,22 @@ export function NudgeApp() {
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent'
+    let received = false
     let stop: (() => void) | undefined
     void subscribeNudge(
-      (next) => setPayload(next),
+      (next) => {
+        received = true
+        setPayload(next)
+      },
       () => setPayload(null),
     ).then((unsub) => { stop = unsub })
 
-    const syncLatest = () => {
-      void bridge.getSnapshot().then((snap) => {
-        if (snap.latestNudge) setPayload(snap.latestNudge)
-      }).catch(() => {})
-    }
-    syncLatest()
-    window.addEventListener('focus', syncLatest)
-    document.addEventListener('visibilitychange', syncLatest)
+    void bridge.getSnapshot().then((snap) => {
+      if (!received && snap.latestNudge) setPayload(snap.latestNudge)
+    }).catch(() => {})
 
     return () => {
       stop?.()
-      window.removeEventListener('focus', syncLatest)
-      document.removeEventListener('visibilitychange', syncLatest)
     }
   }, [])
 

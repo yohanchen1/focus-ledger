@@ -34,6 +34,7 @@ function SpriteLayer({ name, style, className }: { name: string; style?: CSSProp
       aria-hidden="true"
       draggable={false}
       loading="lazy"
+      decoding="async"
       className={`hab-sprite-layer ${className ?? ''}`}
       style={style}
       onError={() => setFailed(true)}

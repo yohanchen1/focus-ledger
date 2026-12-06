@@ -7,15 +7,20 @@
  * `transform: translate3d`, so moving or resizing a block costs one composited
  * layer update and no reflow at all.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { clock, dayKey, localDay, MINUTE, nextDay, type Block, type Project } from './ledger'
 
 /** Pixels per minute. 0.9 keeps a 24h day inside a 1296px column. */
 const PX_PER_MINUTE = 0.9
 const DAY_MINUTES = 1440
 export const GRID_HEIGHT = DAY_MINUTES * PX_PER_MINUTE
-/** The visible window of hours, so the grid can be virtualised to what is on screen. */
 const HOUR_HEIGHT = 60 * PX_PER_MINUTE
+const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
+const AXIS_LABELS = HOURS.map((hour) => (
+  <span key={hour} className="grid-axis-label" style={{ top: hour * HOUR_HEIGHT }}>
+    {String(hour).padStart(2, '0')}:00
+  </span>
+))
 
 export interface GridEvent {
   block: Block
@@ -67,9 +72,20 @@ function rgbOf(hex: string): [number, number, number] {
  * silently fell back to the neutral grey, so every block lost its project colour.
  * Doing the arithmetic here yields plain `rgba()` that always renders.
  */
-function eventPalette(hex: string) {
+type EventPalette = {
+  accent: string
+  tint: string
+  tintHover: string
+  border: string
+  borderHover: string
+}
+const paletteCache = new Map<string, EventPalette>()
+
+function eventPalette(hex: string): EventPalette {
+  const cached = paletteCache.get(hex)
+  if (cached) return cached
   const [r, g, b] = rgbOf(hex)
-  return {
+  const palette: EventPalette = {
     accent: `rgb(${r} ${g} ${b})`,
     // Alpha comes from --event-tint so the settings slider applies without a rebuild.
     tint: `rgb(${r} ${g} ${b} / var(--event-tint, 0.22))`,
@@ -77,6 +93,8 @@ function eventPalette(hex: string) {
     border: `rgb(${r} ${g} ${b} / 0.32)`,
     borderHover: `rgb(${r} ${g} ${b} / 0.55)`,
   }
+  paletteCache.set(hex, palette)
+  return palette
 }
 
 /**
@@ -195,13 +213,12 @@ function layoutOverlaps(events: GridEvent[]) {
   return placed
 }
 
-export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onMove, describe }: TimeGridProps) {
+export const TimeGrid = memo(function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onMove, describe }: TimeGridProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const columns = useRef<HTMLDivElement>(null)
   const gesture = useRef<GridGesture | null>(null)
   const saving = useRef(false)
   const [preview, setPreview] = useState<GridPreview | null>(null)
-  const [visibleHours, setVisibleHours] = useState({ from: 6, to: 22 })
 
   const dayStarts = useMemo(() => days.map((day) => localDay(day).getTime()), [days])
   const periodKey = `${dayStarts[0]}:${days.length}`
@@ -220,21 +237,6 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
   }, [blocks, dayStarts, describe])
 
   const layout = useMemo(() => layoutOverlaps(events), [events])
-
-  // Only render the hours near the viewport: a 24h grid with 48 slot lines is cheap,
-  // but keeping the DOM small is what makes scrolling stay at 60fps.
-  useEffect(() => {
-    const element = scroller.current
-    if (!element) return
-    const update = () => {
-      const from = Math.max(0, Math.floor(element.scrollTop / HOUR_HEIGHT) - 2)
-      const to = Math.min(24, Math.ceil((element.scrollTop + element.clientHeight) / HOUR_HEIGHT) + 2)
-      setVisibleHours((current) => (current.from === from && current.to === to ? current : { from, to }))
-    }
-    update()
-    element.addEventListener('scroll', update, { passive: true })
-    return () => element.removeEventListener('scroll', update)
-  }, [])
 
   // Scroll to the current hour (today) or the day's first event.
   //
@@ -425,11 +427,6 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     if (gesture.current?.pointerId === event.pointerId) cancelGesture()
   }
 
-  const hours: number[] = []
-  for (let hour = visibleHours.from; hour < visibleHours.to; hour += 1) {
-    hours.push(hour)
-  }
-
   const selection = preview?.blockId === null ? preview : null
   return (
     <div
@@ -446,11 +443,7 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
     >
       <div className="grid-canvas" style={{ height: GRID_HEIGHT }}>
         <div className="grid-axis" aria-hidden="true">
-          {hours.map((hour) => (
-            <span key={hour} className="grid-axis-label" style={{ transform: `translate3d(0, ${hour * HOUR_HEIGHT}px, 0)` }}>
-              {String(hour).padStart(2, '0')}:00
-            </span>
-          ))}
+          {AXIS_LABELS}
         </div>
         <div ref={columns} className="grid-columns" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}>
           {days.map((day, dayIndex) => (
@@ -460,14 +453,11 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
               data-date={dayKey(day)}
               onPointerDown={(event) => startGesture(event, dayIndex, { mode: 'create' })}
             >
-              {hours.map((hour) => (
-                <div key={hour} className="grid-line" style={{ transform: `translate3d(0, ${hour * HOUR_HEIGHT}px, 0)` }} />
-              ))}
               {selection?.dayIndex === dayIndex && (
                 <div
                   className="grid-selection"
                   style={{
-                    transform: `translate3d(0, ${(selection.startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE}px, 0)`,
+                    top: (selection.startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE,
                     height: (selection.endMs - selection.startMs) / MINUTE * PX_PER_MINUTE,
                   }}
                 />
@@ -483,7 +473,11 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
             const active = preview?.blockId === event.block.id
             const startMs = active ? preview.startMs : event.block.startMs
             const endMs = active ? preview.endMs : event.block.endMs
-            const dayIndex = active ? preview.dayIndex : dayStarts.indexOf(localDay(new Date(startMs)).getTime())
+            const baseDayIndex = dayStarts.indexOf(localDay(new Date(event.block.startMs)).getTime())
+            const dayIndex = active ? preview.dayIndex : baseDayIndex
+            const baseTop = baseDayIndex >= 0
+              ? (event.block.startMs - dayStarts[baseDayIndex]) / MINUTE * PX_PER_MINUTE
+              : 0
             const top = (startMs - dayStarts[dayIndex]) / MINUTE * PX_PER_MINUTE
             const rawHeight = (endMs - startMs) / 60_000 * PX_PER_MINUTE
             // Notion Calendar style: floor very short sessions to an 18px glass pill and
@@ -511,7 +505,8 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
                 style={{
                   left: `calc((100% / ${days.length}) * ${dayIndex + leftFrac} + 2px)`,
                   width: `calc((100% / ${days.length}) * ${widthFrac} - 4px)`,
-                  transform: `translate3d(0, ${top}px, 0)`,
+                  top: active ? baseTop : top,
+                  transform: active ? `translate3d(0, ${top - baseTop}px, 0)` : undefined,
                   height,
                   zIndex: active ? 5 : zIndex,
                   // Plain rgba: the relative-colour syntax is unreliable in WebView2.
@@ -557,4 +552,4 @@ export function TimeGrid({ days, blocks, snapMinutes, onOpenBlock, onCreate, onM
       </div>
     </div>
   )
-}
+})

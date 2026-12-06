@@ -46,19 +46,33 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { message: string
 
 function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [preview, setPreview] = useState<Appearance | null>(null)
   const [promptVersion, setPromptVersion] = useState(0)
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState<NoticeData | null>(null)
   const [cardHidden, setCardHidden] = useState(false)
   const [latestReward, setLatestReward] = useState<RpgRewardNotice | null>(null)
+  const appRef = useRef<HTMLDivElement>(null)
+  const cardHiddenRef = useRef(false)
+  const lastRefreshAt = useRef(0)
   const refreshRequest = useRef(0)
   const resetPrompt = useRef(false)
+
+  // Apply live glass-opacity preview via non-inherited --pane-opacity on .calendar-pane
+  // so dragging sliders invalidates 1 element instead of cascading style recalc across 550+ nodes.
+  const handlePreview = useCallback((next: Appearance | null) => {
+    const pane = appRef.current?.querySelector<HTMLElement>('.calendar-pane')
+    if (!pane) return
+    if (!next) {
+      pane.style.removeProperty('--pane-opacity')
+      return
+    }
+    pane.style.setProperty('--pane-opacity', String(Math.min(95, Math.max(20, next.glassOpacity)) / 100))
+  }, [])
 
   // App-level updater state: survives closing Settings and supports startup auto-check + progress.
   const pendingUpdate = useRef<Update | null>(null)
   const updateBusy = useRef(false)
-  const [appVersion, setAppVersion] = useState(native ? '…' : '0.1.3（预览）')
+  const [appVersion, setAppVersion] = useState(native ? '…' : '0.1.4（预览）')
   const [updateState, setUpdateState] = useState<Pick<UpdaterController, 'status' | 'availableVersion' | 'notes' | 'progress' | 'message'>>({
     status: 'idle',
     availableVersion: null,
@@ -202,12 +216,14 @@ function App() {
     if (demo) {
       setSnapshot(demoSnapshot())
       setLoadError('')
+      lastRefreshAt.current = Date.now()
       return
     }
     const request = ++refreshRequest.current
     try {
       const next = await bridge.getSnapshot()
       if (request !== refreshRequest.current) return
+      lastRefreshAt.current = Date.now()
       setSnapshot(next)
       setLoadError('')
       if (resetPrompt.current) {
@@ -222,16 +238,30 @@ function App() {
   useEffect(() => {
     let disposed = false
     let unsubscribe: (() => void) | undefined
-    const update = () => { if (!disposed) void refresh() }
+    const update = () => {
+      if (disposed) return
+      // A hidden quick card never fetches snapshots until opened again.
+      if (quick && cardHiddenRef.current) return
+      void refresh()
+    }
+    const onFocus = () => {
+      if (disposed || (quick && cardHiddenRef.current)) return
+      if (Date.now() - lastRefreshAt.current < 2500) return
+      void refresh()
+    }
     const opened = () => {
       if (disposed) return
+      cardHiddenRef.current = false
       setCardHidden(false)
       resetPrompt.current = true
-      update()
+      void refresh()
     }
-    // Unmounting the tree is what actually frees the renderer: a hidden window that
-    // keeps its DOM still costs a webview process.
-    const hidden = () => { if (!disposed) setCardHidden(true) }
+    // Unmounting the tree and muting IPC keeps a hidden quick card at ~0% idle cost.
+    const hidden = () => {
+      if (disposed) return
+      cardHiddenRef.current = true
+      setCardHidden(true)
+    }
     const onReward = (reward: RpgRewardNotice) => {
       if (disposed) return
       setLatestReward(reward)
@@ -242,19 +272,16 @@ function App() {
     update()
     void subscribeLedger(update, quick ? opened : undefined, quick ? hidden : undefined, onReward).then((stop) => {
       if (disposed) stop()
-      else {
-        unsubscribe = stop
-        update()
-      }
+      else unsubscribe = stop
     }).catch((reason) => {
       if (!disposed) setNotice({ text: errorMessage(reason), isError: true })
     })
-    window.addEventListener('focus', update)
+    window.addEventListener('focus', onFocus)
     return () => {
       disposed = true
       refreshRequest.current += 1
       unsubscribe?.()
-      window.removeEventListener('focus', update)
+      window.removeEventListener('focus', onFocus)
     }
   }, [refresh])
 
@@ -265,19 +292,24 @@ function App() {
   }, [notice])
 
   const preferences = snapshot?.preferences
-  const style = glassStyle({ ...preferences, glassOpacity: preview?.glassOpacity ?? preferences?.glassOpacity ?? 72 })
+  const style = useMemo(
+    () => glassStyle({ ...preferences, glassOpacity: preferences?.glassOpacity ?? 72 }),
+    [preferences],
+  )
   const wallpaperPath = native ? preferences?.bakedWallpaperPath : preferences?.wallpaperPath
-  document.documentElement.style.background = quick ? 'transparent' : '#070b0a'
+  useEffect(() => {
+    document.documentElement.style.background = quick ? 'transparent' : '#070b0a'
+  }, [])
 
   return (
-    <div className={quick ? 'app quick-app' : 'app'} style={style}>
+    <div ref={appRef} className={quick ? 'app quick-app' : 'app'} style={style}>
       {/* The quick card shares the calendar's wallpaper behind its glass tint, so the
           two windows read as one app. */}
-      <Atmosphere wallpaperPath={wallpaperPath ?? null} />
+      {(!quick || !cardHidden) && <Atmosphere wallpaperPath={wallpaperPath ?? null} />}
       {snapshot ? (
         quick
           ? (cardHidden ? null : <QuickCard key={promptVersion} snapshot={snapshot} reward={latestReward} />)
-          : <Calendar snapshot={snapshot} updater={updater} onRefresh={refresh} onPreview={setPreview} onNotice={setNotice} />
+          : <Calendar snapshot={snapshot} updater={updater} onRefresh={refresh} onPreview={handlePreview} onNotice={setNotice} />
       ) : (
         <main className="loading-stage">
           <section className="glass loading-panel">

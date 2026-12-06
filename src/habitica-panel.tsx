@@ -114,6 +114,7 @@ function PixelSprite({ src, alt, className }: { src: string; alt: string; classN
       alt={alt}
       className={`pixel-sprite ${className ?? ''}`}
       loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
     />
   )

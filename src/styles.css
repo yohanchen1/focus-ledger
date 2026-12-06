@@ -1,21 +1,26 @@
 @import "tailwindcss";
 
+@property --pane-opacity {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0.72;
+}
+
 /* ─────────────────────────────────────────────────────────────────────────────
    Focus Ledger — "night desk"
    A dim, lamplit study: deep ink-teal room, warm amber lamplight, acrylic panes.
    ───────────────────────────────────────────────────────────────────────────── */
 
 :root {
-  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif;
   color: #ece5d8;
   background: #070b0a;
   color-scheme: dark;
   font-synthesis: none;
-  text-rendering: optimizeLegibility;
 
-  --display: "Bahnschrift SemiLight SemiCondensed", "Microsoft YaHei UI", "Segoe UI", sans-serif;
-  --ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  --numeric: "Bahnschrift SemiLight SemiCondensed", "Segoe UI", sans-serif;
+  --display: "Segoe UI Semibold", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  --ui: "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --numeric: "Segoe UI", sans-serif;
 
   --text: #ece5d8;
   --text-dim: #93a196;
@@ -359,7 +364,8 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   min-width: 0;
   overflow: hidden;
   border-radius: 22px;
-  background: linear-gradient(158deg, rgb(32 46 39 / calc(var(--panel-base) + .1)) 0%, rgb(12 18 16 / var(--panel-base)) 60%);
+  --pane-opacity: var(--glass-opacity, .72);
+  background: linear-gradient(158deg, rgb(32 46 39 / calc(max(var(--pane-opacity), .66) + .1)) 0%, rgb(12 18 16 / max(var(--pane-opacity), .66)) 60%);
   border: 1px solid rgb(246 232 208 / 10%);
   box-shadow: 0 34px 70px -26px rgb(0 0 0 / 70%), inset 0 1px 0 rgb(255 244 222 / 8%);
 }
@@ -1145,6 +1151,10 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: strict;
+  /* Single composited scroll layer so scrolling translates cached tiles on the GPU
+     without re-rasterising the translucent panel behind it. */
+  will-change: scroll-position;
   /* No smooth scrolling: it animates every frame for no benefit here. */
   scrollbar-width: thin;
   scrollbar-color: rgb(255 255 255 / 12%) transparent;
@@ -1160,30 +1170,26 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   position: absolute;
   top: 0;
   right: 8px;
-  transform-origin: top right;
   color: #a1a1aa;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  /* Translate only: the label never triggers layout. */
-  will-change: transform;
 }
 .grid-columns {
   position: absolute;
   inset: 0 0 0 56px;
   display: grid;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgb(255 255 255 / 4%) 0,
+    rgb(255 255 255 / 4%) 1px,
+    transparent 1px,
+    transparent 54px
+  );
 }
 .grid-column {
   position: relative;
   border-left: 1px solid rgb(255 255 255 / 4%);
   cursor: cell;
-}
-.grid-line {
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 1px;
-  background: rgb(255 255 255 / 4%);
-  pointer-events: none;
-  will-change: transform;
 }
 .grid-selection {
   position: absolute;
@@ -1194,7 +1200,8 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   pointer-events: none;
 }
 
-/* An event is a composited layer: transform moves it, nothing reflows. */
+/* Promote only the actively dragged event to a GPU layer; promoting every idle
+   block created 150+ DirectComposition layers and choked WebView2 scrolling. */
 .grid-event {
   position: absolute;
   top: 0;
@@ -1210,7 +1217,6 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   color: #ffffff;
   line-height: 1.25;
   cursor: grab;
-  will-change: transform;
   container: event / inline-size;
   contain: layout paint inline-size;
 }
@@ -1236,7 +1242,12 @@ details.rail-daily > .daily-list { margin-top: 8px; }
   border-color: var(--event-border);
   border-left-color: var(--event-accent);
 }
-.grid-event[data-dragging] { cursor: grabbing; z-index: 5; box-shadow: 0 10px 24px rgb(0 0 0 / 55%); }
+.grid-event[data-dragging] {
+  cursor: grabbing;
+  z-index: 5;
+  will-change: transform;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 55%);
+}
 .grid-event-time, .grid-event strong, .grid-event-note {
   min-width: 0;
   overflow: hidden;
